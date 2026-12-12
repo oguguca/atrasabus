@@ -1,0 +1,92 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Observatório do Ônibus SP</title>
+  <meta name="description" content="Quais linhas de ônibus de São Paulo mais deixam você esperando, onde os ônibus andam em comboio e quando o próximo chega de verdade.">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Atkinson+Hyperlegible:ital,wght@0,400;0,700;1,400&family=Doto:wght@700;900&display=swap" rel="stylesheet">
+  <link href="https://unpkg.com/maplibre-gl@5/dist/maplibre-gl.css" rel="stylesheet">
+  <link href="estilo.css" rel="stylesheet">
+</head>
+<body>
+  <header class="letreiro" aria-label="Observatório do Ônibus SP">
+    <h1 class="letreiro__titulo">Observatório do Ônibus SP</h1>
+    <p class="letreiro__fato" id="fato" aria-live="polite"></p>
+  </header>
+
+  <main class="palco">
+    <section class="mapa" aria-label="Mapa ao vivo da frota">
+      <div id="mapa" class="mapa__tela"></div>
+      <div class="mapa__legenda" aria-hidden="true">
+        <span><i class="ponto ponto--onibus"></i> ônibus</span>
+        <span><i class="ponto ponto--comboio"></i> em comboio</span>
+      </div>
+    </section>
+
+    <aside class="painel">
+      <p class="aviso" role="note">
+        Dados simulados para desenhar o site. A coleta real começa quando a chave da SPTrans for ativada.
+      </p>
+
+      <div class="abas" role="tablist" aria-label="O que ver">
+        <button class="aba" role="tab" id="aba-linhas" aria-controls="vista-linhas" aria-selected="true">Linhas</button>
+        <button class="aba" role="tab" id="aba-comboios" aria-controls="vista-comboios" aria-selected="false" tabindex="-1">Comboios</button>
+        <button class="aba" role="tab" id="aba-regioes" aria-controls="vista-regioes" aria-selected="false" tabindex="-1">Regiões</button>
+        <button class="aba" role="tab" id="aba-ponto" aria-controls="vista-ponto" aria-selected="false" tabindex="-1">Meu ponto</button>
+      </div>
+
+      <section class="vista" id="vista-linhas" role="tabpanel" aria-labelledby="aba-linhas">
+        <h2>As linhas que mais deixam você esperando</h2>
+        <p class="vista__intro">
+          Cada linha promete um ônibus a cada tantos minutos. A faixa mostra quanto se esperou de fato hoje, da menor à maior espera; o traço é a espera típica.
+        </p>
+        <div class="escala" aria-hidden="true" id="escala"></div>
+        <ol class="ranking" id="ranking"></ol>
+        <details class="tabela">
+          <summary>Ver como tabela</summary>
+          <div id="tabela-linhas"></div>
+        </details>
+      </section>
+
+      <section class="vista" id="vista-comboios" role="tabpanel" aria-labelledby="aba-comboios" hidden>
+        <h2>Ônibus andando grudados agora</h2>
+        <p class="vista__intro">
+          Quando dois ou mais ônibus da mesma linha andam juntos, quem está no ponto espera o dobro pelo próximo. Toque num comboio para vê-lo no mapa.
+        </p>
+        <ul class="comboios" id="comboios"></ul>
+      </section>
+
+      <section class="vista" id="vista-regioes" role="tabpanel" aria-labelledby="aba-regioes" hidden>
+        <h2>Onde se espera mais além do prometido</h2>
+        <p class="vista__intro">
+          Média, por região da SPTrans, de quantos minutos a espera mais longa do dia passou da promessa de cada linha.
+        </p>
+        <ul class="regioes" id="regioes"></ul>
+        <details class="tabela">
+          <summary>Ver como tabela</summary>
+          <div id="tabela-regioes"></div>
+        </details>
+      </section>
+
+      <section class="vista" id="vista-ponto" role="tabpanel" aria-labelledby="aba-ponto" hidden>
+        <h2>Quando chega o próximo</h2>
+        <label class="busca" for="busca-ponto">
+          <span>Seu ponto</span>
+          <input id="busca-ponto" type="search" list="lista-pontos" placeholder="Digite o nome da rua ou terminal" autocomplete="off">
+        </label>
+        <datalist id="lista-pontos"></datalist>
+        <div id="chegadas" class="chegadas"></div>
+      </section>
+    </aside>
+  </main>
+
+  <div class="dica" id="dica" role="tooltip" hidden></div>
+
+  <script src="https://unpkg.com/maplibre-gl@5/dist/maplibre-gl.js"></script>
+  <script src="dados-simulados.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>

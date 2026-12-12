@@ -16,7 +16,21 @@ Módulo 1 (coleta), em andamento:
 - [x] Encerramento limpo com Ctrl+C
 - [ ] Banco PostgreSQL + TimescaleDB + PostGIS (Docker)
 
-## Rodando
+Site (`web/`), primeira versão com **dados simulados**:
+
+- [x] Mapa ao vivo da frota (MapLibre + OpenFreeMap), comboios em destaque
+- [x] Ranking das linhas que mais fazem esperar (faixa da menor à maior espera)
+- [x] Comboios agora, ranking por região da SPTrans e "meu ponto"
+- [ ] Ligar na nossa API quando a coleta real começar
+
+Para abrir o site localmente:
+
+```powershell
+python -m http.server 8765 --directory web
+# depois abra http://127.0.0.1:8765
+```
+
+## Rodando o coletor
 
 Pré-requisitos: Go 1.27+ e uma chave da API Olho Vivo
 (portal de desenvolvedores da SPTrans).
@@ -46,6 +60,7 @@ cmd/coletor/            loop de coleta, configuração, sinais
 internal/olhovivo/      cliente HTTP da API e tipos do JSON
 internal/armazenamento/ gravação atômica dos snapshots brutos
 internal/retry/         retentativa com backoff exponencial
+web/                    site estático (HTML, CSS, JS, dados simulados)
 ```
 
 ## Decisões
