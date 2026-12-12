@@ -15,7 +15,7 @@
   <div id="mapa" class="mapa" aria-label="Mapa dos ônibus"></div>
 
   <aside class="folha" aria-label="Painel">
-    <div class="folha__alca" aria-hidden="true"></div>
+    <button type="button" class="folha__alca" id="alca" aria-label="Mudar a altura do painel"><span></span></button>
 
     <header class="topo">
       <p class="marca">Observatório do Ônibus SP</p>
@@ -28,7 +28,13 @@
     <section id="vista-perto" class="vista" aria-labelledby="titulo-perto">
       <h1 id="titulo-perto" class="vista__titulo">Ônibus perto de você</h1>
       <div id="local" class="local" aria-live="polite"></div>
+      <p id="relogio" class="relogio"></p>
       <ol id="paradas" class="paradas"></ol>
+    </section>
+
+    <section id="vista-linha" class="vista" aria-labelledby="titulo-linha" hidden>
+      <button type="button" class="voltar" id="voltar">Voltar</button>
+      <div class="linha-detalhe" id="linha-detalhe"></div>
     </section>
 
     <section id="vista-cidade" class="vista" aria-labelledby="titulo-cidade" hidden>

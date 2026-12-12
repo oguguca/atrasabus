@@ -184,8 +184,9 @@
   // Gera linhas, ônibus e paradas fictícias em volta de uma coordenada, para a
   // tela "perto de você" funcionar em qualquer lugar de SP antes da coleta real.
   // A semente vem da coordenada arredondada: o mesmo lugar gera os mesmos dados.
-  function gerarArredores(lon, lat) {
-    const r = gerador(Math.round(lat * 1000) * 7919 + Math.round(lon * 1000));
+  // "rodada" muda a semente para gerar novas chegadas quando as antigas passam.
+  function gerarArredores(lon, lat, rodada) {
+    const r = gerador(Math.round(lat * 1000) * 7919 + Math.round(lon * 1000) + (rodada || 0) * 104729);
     const ent = (a, b) => a + r() * (b - a);
     const int = (a, b) => Math.floor(ent(a, b + 1));
     const esc = (lista) => lista[Math.floor(r() * lista.length)];
@@ -220,12 +221,21 @@
         codigo = `${regiao.id}${int(10, 99)}${esc(["0", "1", "2", "A", "C"])}-10`;
       } while (codigosUsados.has(codigo));
       codigosUsados.add(codigo);
+      const prometido = esc([8, 10, 12, 15]);
+      const baguna = i === 0 ? ent(0.8, 1.1) : ent(0.15, 0.7);
+      const intervalos = [];
+      for (let k = 0; k < 30; k++) {
+        intervalos.push(Math.max(1, Math.round(prometido * (1 + (r() * 2 - 1) * baguna * 0.7 + (r() < baguna * 0.12 ? ent(0.6, 1.4) : 0)))));
+      }
       locais.push({
         codigo,
         regiao: regiao.id,
         origem: esc(regiao.destinos),
         destino: esc(DESTINOS_CENTRO),
-        prometido: esc([8, 10, 12, 15]),
+        prometido,
+        minimo: Math.min(...intervalos),
+        mediana: mediana(intervalos),
+        maximo: Math.max(...intervalos),
         pontos: pts,
         local: true,
       });
@@ -278,7 +288,7 @@
     });
     paradas.sort((a, b) => a.distancia - b.distancia);
 
-    return { linhas: locais, onibus: onibusLocais, paradas };
+    return { linhas: locais, onibus: onibusLocais, paradas, geradoEm: Date.now() };
   }
 
   window.DADOS_SIMULADOS = { REGIOES, linhas, onibus, comboios, regioes, pontos, gerarArredores };
