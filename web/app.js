@@ -1,13 +1,26 @@
-// Observatório do Ônibus SP: mapa, ranking, comboios, regiões e "meu ponto".
+// Observatório do Ônibus SP
+// Parte sempre da localização do usuário. Sem permissão, fora de SP ou sem
+// suporte, mostra a região da Sé e diz o motivo na tela.
 // Por enquanto lê window.DADOS_SIMULADOS; depois vai ler a nossa API.
 (function () {
   "use strict";
 
   const D = window.DADOS_SIMULADOS;
+  const SE = [-46.6339, -23.5503];
+  const RAIO_SP_METROS = 45000;
   const menosMovimento = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-  const linhaPorCodigo = new Map(D.linhas.map((l) => [l.codigo, l]));
+  const celular = () => window.matchMedia("(max-width: 760px)").matches;
+
   const regiaoPorId = new Map(D.REGIOES.map((r) => [r.id, r]));
+  const linhaPorCodigo = new Map(D.linhas.map((l) => [l.codigo, l]));
   const fmt = (n) => n.toLocaleString("pt-BR", { maximumFractionDigits: 1 });
+
+  let arredores = { linhas: [], onibus: [], paradas: [] };
+  let centro = SE;
+  let voce = null; // { coord, precisao } quando a localização é do usuário
+  let modo = "perto";
+
+  // ---------- Utilidades ----------
 
   function el(tag, attrs, ...filhos) {
     const e = document.createElement(tag);
@@ -21,46 +34,68 @@
     return e;
   }
 
-  function led(codigo, destino) {
-    return el("span", { class: "led" },
-      el("span", { class: "led__codigo" }, codigo),
-      el("span", { class: "led__destino" }, destino));
+  function luminancia(hex) {
+    const [r, g, b] = [1, 3, 5].map((i) => {
+      const v = parseInt(hex.slice(i, i + 2), 16) / 255;
+      return v <= 0.03928 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4);
+    });
+    return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+  }
+  const TINTA = "#172026";
+  function corDoTexto(fundo) {
+    const L = luminancia(fundo);
+    const comBranco = 1.05 / (L + 0.05);
+    const comTinta = (L + 0.05) / (luminancia(TINTA) + 0.05);
+    return comBranco >= comTinta ? "#ffffff" : TINTA;
   }
 
-  // ---------- Letreiro do topo ----------
+  function chipLinha(codigo) {
+    const l = linhaPorCodigo.get(codigo);
+    const r = regiaoPorId.get(l.regiao);
+    return el("span", { class: "linha", style: `background:${r.cor};color:${corDoTexto(r.cor)}`, title: `Linha da região ${r.nome}` }, codigo);
+  }
 
-  const ranking = [...D.linhas].sort((a, b) => b.irregularidade - a.irregularidade);
-  const pior = ranking[0];
-  const fatos = [
-    `${fmt(D.onibus.length)} ônibus no mapa agora`,
-    `${D.comboios.length} comboios rodando agora`,
-    `Pior linha hoje: ${pior.codigo} ${pior.destino}`,
-    `Espera de até ${pior.maximo} min na ${pior.codigo}`,
-  ];
-  const fato = document.getElementById("fato");
-  let fatoAtual = 0;
-  fato.textContent = fatos[0];
-  if (!menosMovimento) {
-    setInterval(() => {
-      fato.classList.add("trocando");
-      setTimeout(() => {
-        fatoAtual = (fatoAtual + 1) % fatos.length;
-        fato.textContent = fatos[fatoAtual];
-        fato.classList.remove("trocando");
-      }, 400);
-    }, 6000);
+  function metros(a, b) {
+    const rad = Math.PI / 180;
+    const dLat = (b[1] - a[1]) * rad;
+    const dLon = (b[0] - a[0]) * rad;
+    const h = Math.sin(dLat / 2) ** 2 + Math.cos(a[1] * rad) * Math.cos(b[1] * rad) * Math.sin(dLon / 2) ** 2;
+    return 6371000 * 2 * Math.asin(Math.sqrt(h));
+  }
+
+  function circulo(coord, raio) {
+    const pts = [];
+    const mLat = 111320;
+    const mLon = 111320 * Math.cos((coord[1] * Math.PI) / 180);
+    for (let i = 0; i <= 48; i++) {
+      const a = (i / 48) * Math.PI * 2;
+      pts.push([coord[0] + (Math.cos(a) * raio) / mLon, coord[1] + (Math.sin(a) * raio) / mLat]);
+    }
+    return pts;
   }
 
   // ---------- Mapa ----------
 
+  const folha = document.querySelector(".folha");
   const mapa = new maplibregl.Map({
     container: "mapa",
     style: "https://tiles.openfreemap.org/styles/positron",
-    center: [-46.62, -23.56],
-    zoom: 10.2,
+    center: SE,
+    zoom: 15,
     attributionControl: { compact: true },
   });
   mapa.addControl(new maplibregl.NavigationControl({ showCompass: false }), "top-right");
+
+  function ajustarMargens() {
+    mapa.setPadding(celular()
+      ? { top: 0, left: 0, right: 0, bottom: Math.round(window.innerHeight * 0.62) }
+      : { top: 0, right: 0, bottom: 0, left: folha.offsetWidth + 12 });
+  }
+  ajustarMargens();
+  window.addEventListener("resize", ajustarMargens);
+
+  const todasLinhas = () => D.linhas.concat(arredores.linhas);
+  const todosOnibus = () => D.onibus.concat(arredores.onibus);
 
   function posicao(o) {
     const pts = linhaPorCodigo.get(o.linha).pontos;
@@ -70,77 +105,116 @@
     return [pts[i][0] + (pts[i + 1][0] - pts[i][0]) * f, pts[i][1] + (pts[i + 1][1] - pts[i][1]) * f];
   }
 
-  function geojsonOnibus() {
-    return {
-      type: "FeatureCollection",
-      features: D.onibus.map((o) => ({
+  const colecao = (features) => ({ type: "FeatureCollection", features });
+
+  function geoOnibus() {
+    return colecao(todosOnibus().map((o) => {
+      const l = linhaPorCodigo.get(o.linha);
+      return {
         type: "Feature",
-        properties: { prefixo: o.prefixo, linha: o.linha, comboio: !!o.comboio },
+        properties: { prefixo: o.prefixo, linha: o.linha, comboio: !!o.comboio, cor: regiaoPorId.get(l.regiao).cor },
         geometry: { type: "Point", coordinates: posicao(o) },
-      })),
-    };
+      };
+    }));
+  }
+  function geoTrajetos() {
+    return colecao(todasLinhas().map((l) => ({
+      type: "Feature",
+      properties: { codigo: l.codigo },
+      geometry: { type: "LineString", coordinates: l.pontos },
+    })));
+  }
+  function geoParadas() {
+    return colecao(arredores.paradas.map((p) => ({
+      type: "Feature",
+      properties: { codigo: p.codigo },
+      geometry: { type: "Point", coordinates: p.coord },
+    })));
+  }
+  function geoVoce() {
+    if (!voce) return colecao([]);
+    return colecao([
+      { type: "Feature", properties: { tipo: "precisao" }, geometry: { type: "Polygon", coordinates: [circulo(voce.coord, Math.min(voce.precisao, 500))] } },
+      { type: "Feature", properties: { tipo: "ponto" }, geometry: { type: "Point", coordinates: voce.coord } },
+    ]);
+  }
+
+  function atualizarFontes() {
+    if (!mapa.getSource("onibus")) return;
+    mapa.getSource("trajetos").setData(geoTrajetos());
+    mapa.getSource("onibus").setData(geoOnibus());
+    mapa.getSource("paradas").setData(geoParadas());
+    mapa.getSource("voce").setData(geoVoce());
   }
 
   function andar() {
-    D.onibus.forEach((o) => {
+    todosOnibus().forEach((o) => {
       o.t += o.velocidade * o.sentido * (menosMovimento ? 30 : 1);
       if (o.t > 1) { o.t = 2 - o.t; o.sentido = -1; }
       if (o.t < 0) { o.t = -o.t; o.sentido = 1; }
     });
     const fonte = mapa.getSource("onibus");
-    if (fonte) fonte.setData(geojsonOnibus());
+    if (fonte) fonte.setData(geoOnibus());
   }
 
   mapa.on("load", () => {
-    mapa.addSource("trajetos", {
-      type: "geojson",
-      data: {
-        type: "FeatureCollection",
-        features: D.linhas.map((l) => ({
-          type: "Feature",
-          properties: { codigo: l.codigo },
-          geometry: { type: "LineString", coordinates: l.pontos },
-        })),
-      },
-    });
-    mapa.addSource("onibus", { type: "geojson", data: geojsonOnibus() });
+    mapa.addSource("trajetos", { type: "geojson", data: geoTrajetos() });
+    mapa.addSource("onibus", { type: "geojson", data: geoOnibus() });
+    mapa.addSource("paradas", { type: "geojson", data: geoParadas() });
+    mapa.addSource("voce", { type: "geojson", data: geoVoce() });
 
     mapa.addLayer({
-      id: "trajetos",
-      type: "line",
-      source: "trajetos",
-      paint: { "line-color": "#7d878e", "line-width": 1, "line-opacity": 0.35 },
+      id: "trajetos", type: "line", source: "trajetos",
+      paint: {
+        "line-color": "#8c969c",
+        // De longe mostra a malha da cidade; de perto some, para não poluir o bairro.
+        "line-opacity": ["interpolate", ["linear"], ["zoom"], 9, 0.45, 12, 0.2, 14, 0],
+        "line-width": ["interpolate", ["linear"], ["zoom"], 9, 0.8, 15, 2.5],
+      },
     });
     mapa.addLayer({
-      id: "trajeto-destaque",
-      type: "line",
-      source: "trajetos",
+      id: "trajeto-destaque", type: "line", source: "trajetos",
       filter: ["==", ["get", "codigo"], ""],
-      paint: { "line-color": "#1e252b", "line-width": 3 },
+      paint: { "line-color": TINTA, "line-width": 3 },
     });
     mapa.addLayer({
-      id: "onibus",
-      type: "circle",
-      source: "onibus",
+      id: "voce-precisao", type: "fill", source: "voce",
+      filter: ["==", ["get", "tipo"], "precisao"],
+      paint: { "fill-color": "#2563eb", "fill-opacity": 0.12 },
+    });
+    mapa.addLayer({
+      id: "paradas", type: "circle", source: "paradas",
+      paint: {
+        "circle-radius": ["interpolate", ["linear"], ["zoom"], 12, 2, 16, 6],
+        "circle-color": "#ffffff",
+        "circle-stroke-color": TINTA,
+        "circle-stroke-width": 2,
+      },
+    });
+    mapa.addLayer({
+      id: "onibus", type: "circle", source: "onibus",
       filter: ["!", ["get", "comboio"]],
       paint: {
-        "circle-radius": ["interpolate", ["linear"], ["zoom"], 9, 2.5, 14, 6],
-        "circle-color": "#1e252b",
+        "circle-radius": ["interpolate", ["linear"], ["zoom"], 9, 2.5, 15, 7],
+        "circle-color": ["get", "cor"],
         "circle-stroke-color": "#ffffff",
-        "circle-stroke-width": 1,
+        "circle-stroke-width": 1.5,
       },
     });
     mapa.addLayer({
-      id: "comboio",
-      type: "circle",
-      source: "onibus",
+      id: "comboio", type: "circle", source: "onibus",
       filter: ["get", "comboio"],
       paint: {
-        "circle-radius": ["interpolate", ["linear"], ["zoom"], 9, 5, 14, 9],
-        "circle-color": "#ffb21c",
-        "circle-stroke-color": "#1e252b",
-        "circle-stroke-width": 1.5,
+        "circle-radius": ["interpolate", ["linear"], ["zoom"], 9, 4, 15, 9],
+        "circle-color": ["get", "cor"],
+        "circle-stroke-color": TINTA,
+        "circle-stroke-width": 3,
       },
+    });
+    mapa.addLayer({
+      id: "voce", type: "circle", source: "voce",
+      filter: ["==", ["get", "tipo"], "ponto"],
+      paint: { "circle-radius": 7, "circle-color": "#2563eb", "circle-stroke-color": "#ffffff", "circle-stroke-width": 3 },
     });
 
     const popup = new maplibregl.Popup({ closeButton: false, closeOnClick: false, offset: 10 });
@@ -149,20 +223,13 @@
         mapa.getCanvas().style.cursor = "pointer";
         const p = e.features[0].properties;
         const l = linhaPorCodigo.get(p.linha);
-        const r = regiaoPorId.get(l.regiao);
         const comboio = p.comboio === true || p.comboio === "true";
-        popup
-          .setLngLat(e.features[0].geometry.coordinates)
-          .setHTML(
-            `<strong>${l.codigo}</strong> para ${l.destino}<br>` +
-            `Ônibus ${p.prefixo}, região ${r.nome}` +
-            (comboio ? "<br><strong>Andando em comboio</strong>" : ""))
+        popup.setLngLat(e.features[0].geometry.coordinates)
+          .setHTML(`<strong>${l.codigo}</strong> para ${l.destino}<br>Ônibus ${p.prefixo}, região ${regiaoPorId.get(l.regiao).nome}` +
+            (comboio ? "<br><strong>Andando grudado em outro da mesma linha</strong>" : ""))
           .addTo(mapa);
       });
-      mapa.on("mouseleave", camada, () => {
-        mapa.getCanvas().style.cursor = "";
-        popup.remove();
-      });
+      mapa.on("mouseleave", camada, () => { mapa.getCanvas().style.cursor = ""; popup.remove(); });
     });
 
     setInterval(andar, menosMovimento ? 30000 : 1000);
@@ -174,89 +241,150 @@
     if (!codigo) return;
     const pts = linhaPorCodigo.get(codigo).pontos;
     const limites = pts.reduce((b, p) => b.extend(p), new maplibregl.LngLatBounds(pts[0], pts[0]));
-    mapa.fitBounds(limites, { padding: 60, duration: menosMovimento ? 0 : 900 });
+    mapa.fitBounds(limites, { padding: 48, duration: menosMovimento ? 0 : 900 });
   }
 
-  // ---------- Dica (tooltip) ----------
+  const voar = (opcoes) => mapa.flyTo({ ...opcoes, duration: menosMovimento ? 0 : 1100 });
+
+  // ---------- Localização ----------
+
+  const tituloPerto = document.getElementById("titulo-perto");
+  const local = document.getElementById("local");
+
+  const MENSAGENS = {
+    aguardando: "Permita o acesso à sua localização para ver os ônibus perto de você. Enquanto isso, mostrando a região da Sé.",
+    negado: "Sem acesso à sua localização. Para ver os ônibus perto de você, libere a localização deste site nas configurações do navegador.",
+    indisponivel: "Não deu para descobrir onde você está agora. Mostrando a região da Sé.",
+    fora: "Você está fora da cidade de São Paulo. Mostrando a região da Sé.",
+    "sem-suporte": "Este navegador não informa a localização. Mostrando a região da Sé.",
+  };
+
+  let estadoAtual = null;
+  function mostrarEstado(estado, precisao) {
+    estadoAtual = estado;
+    local.replaceChildren();
+    if (estado === "usuario") {
+      tituloPerto.textContent = "Ônibus perto de você";
+      local.append(el("p", {}, `Pela sua localização, com precisão de ${Math.round(precisao)} m.`));
+      return;
+    }
+    tituloPerto.textContent = "Ônibus perto da Sé";
+    local.append(el("p", {}, MENSAGENS[estado]));
+    if (estado === "indisponivel" || estado === "negado") {
+      local.append(el("button", { type: "button", class: "local__acao", onclick: pedirLocalizacao }, "Tentar de novo"));
+    }
+  }
+
+  function definirCentro(coord, estado, precisao) {
+    arredores.linhas.forEach((l) => linhaPorCodigo.delete(l.codigo));
+    centro = coord;
+    voce = estado === "usuario" ? { coord, precisao } : null;
+    arredores = D.gerarArredores(coord[0], coord[1]);
+    arredores.linhas.forEach((l) => linhaPorCodigo.set(l.codigo, l));
+    atualizarFontes();
+    mostrarEstado(estado, precisao);
+    mostrarParadas();
+    if (modo === "perto") voar({ center: coord, zoom: 15.5 });
+  }
+
+  function aoLocalizar(pos) {
+    const coord = [pos.coords.longitude, pos.coords.latitude];
+    if (metros(coord, SE) > RAIO_SP_METROS) {
+      if (estadoAtual !== "fora") definirCentro(SE, "fora");
+      return;
+    }
+    // Pequenos movimentos só mexem o ponto azul; andar mais de 300 m refaz as paradas.
+    if (voce && metros(coord, voce.coord) < 300) {
+      voce = { coord, precisao: pos.coords.accuracy };
+      atualizarFontes();
+      return;
+    }
+    definirCentro(coord, "usuario", pos.coords.accuracy);
+  }
+
+  function aoFalhar(erro) {
+    if (voce) return; // já temos uma posição boa; mantém
+    mostrarEstado(erro.code === 1 ? "negado" : "indisponivel");
+  }
+
+  let observador = null;
+  function pedirLocalizacao() {
+    if (!("geolocation" in navigator)) { mostrarEstado("sem-suporte"); return; }
+    if (observador !== null) navigator.geolocation.clearWatch(observador);
+    observador = navigator.geolocation.watchPosition(aoLocalizar, aoFalhar, {
+      enableHighAccuracy: true,
+      maximumAge: 30000,
+      timeout: 20000,
+    });
+  }
+
+  // ---------- Perto de você ----------
+
+  const listaParadas = document.getElementById("paradas");
+
+  function tempo(min) {
+    return el("span", { class: "chegada__min", html: `${min}<small>min</small>` });
+  }
+
+  function mostrarParadas() {
+    listaParadas.replaceChildren();
+    arredores.paradas.slice(0, 4).forEach((p) => {
+      const porLinha = new Map();
+      p.chegadas.forEach((c) => {
+        if (!porLinha.has(c.linha)) porLinha.set(c.linha, []);
+        porLinha.get(c.linha).push(c);
+      });
+
+      const linhas = [...porLinha.values()].map((cs) => {
+        const [primeira, segunda] = cs;
+        const juntos = cs.some((c) => c.junto);
+        const depois = juntos ? cs[2] : segunda;
+        const filhos = [
+          chipLinha(primeira.linha),
+          el("span", { class: "chegada__destino" }, primeira.destino),
+          el("span", { class: "chegada__tempo" },
+            tempo(primeira.nossa),
+            el("span", { class: "chegada__oficial" }, `SPTrans: ${primeira.oficial} min`)),
+        ];
+        if (juntos && depois) {
+          filhos.push(el("p", { class: "chegada__aviso" }, `Vêm 2 juntos, em ${primeira.nossa} e ${segunda.nossa} min. Depois deles, o próximo só em ${depois.nossa} min.`));
+        } else if (depois) {
+          filhos[1].append(el("span", { class: "chegada__oficial" }, `próximo em ${depois.nossa} min`));
+        }
+        return el("li", { class: "chegada" }, filhos);
+      });
+
+      const aPe = Math.max(1, Math.round(p.distancia / 80));
+      listaParadas.append(el("li", { class: "parada" },
+        el("button", {
+          type: "button",
+          class: "parada__cabeca",
+          "aria-label": `Parada ${p.codigo}, a ${p.distancia} metros. Mostrar no mapa.`,
+          onclick: () => voar({ center: p.coord, zoom: 17 }),
+        },
+          el("span", { class: "parada__nome" }, `Parada ${p.codigo}`),
+          el("span", { class: "parada__distancia" }, `${p.distancia} m, ${aPe} min a pé`)),
+        el("ul", { class: "chegadas" }, linhas)));
+    });
+  }
+
+  // ---------- A cidade ----------
 
   const dica = document.getElementById("dica");
   function mostrarDica(texto, x, y) {
     dica.textContent = texto;
     dica.hidden = false;
-    const largura = dica.offsetWidth;
-    dica.style.left = Math.min(x + 12, window.innerWidth - largura - 8) + "px";
+    dica.style.left = Math.min(x + 12, window.innerWidth - dica.offsetWidth - 8) + "px";
     dica.style.top = y + 16 + "px";
   }
-  function esconderDica() { dica.hidden = true; }
+  const esconderDica = () => { dica.hidden = true; };
 
-  // ---------- Ranking de linhas ----------
-
-  const top = ranking.slice(0, 12);
-  const maxEscala = Math.ceil(Math.max(...top.map((l) => l.maximo)) / 15) * 15;
-  const pct = (min) => (min / maxEscala) * 100 + "%";
   const NS = "http://www.w3.org/2000/svg";
-
   function svg(tag, attrs) {
     const e = document.createElementNS(NS, tag);
     Object.entries(attrs).forEach(([k, v]) => e.setAttribute(k, v));
     return e;
   }
-
-  const escala = document.getElementById("escala");
-  const reguaSvg = svg("svg", { role: "presentation" });
-  for (let m = 0; m <= maxEscala; m += 15) {
-    const ancora = m === 0 ? "start" : m === maxEscala ? "end" : "middle";
-    const t = svg("text", { x: pct(m), y: 14, "text-anchor": ancora, class: "faixa__rotulo" });
-    t.textContent = m === maxEscala ? `${m} min` : String(m);
-    reguaSvg.append(t);
-  }
-  escala.append(el("span", {}, "minutos de espera"), reguaSvg);
-
-  const legendaFaixa = document.createElement("p");
-  legendaFaixa.className = "legenda-faixa";
-  legendaFaixa.innerHTML =
-    '<span><svg width="14" height="14" aria-hidden="true"><line x1="7" x2="7" y1="1" y2="13" stroke="#1e252b" stroke-width="3" stroke-linecap="round"/></svg> espera típica</span>' +
-    '<span><svg width="14" height="14" aria-hidden="true"><line x1="7" x2="7" y1="0" y2="14" stroke="#1e252b" stroke-width="1.5" stroke-dasharray="2 2"/></svg> prometido</span>' +
-    '<span><svg width="22" height="14" aria-hidden="true"><rect x="0" y="5" width="22" height="4" rx="2" fill="#4f5a63"/></svg> da menor à maior espera</span>';
-  escala.before(legendaFaixa);
-
-  function faixa(l) {
-    const s = svg("svg", { class: "faixa", "aria-hidden": "true" });
-    s.append(svg("line", { class: "faixa__trilho", x1: "0%", x2: "100%", y1: 12, y2: 12 }));
-    s.append(svg("rect", { class: "faixa__corpo", x: pct(l.minimo), width: pct(l.maximo - l.minimo), y: 10, height: 4, rx: 2 }));
-    s.append(svg("line", { class: "faixa__prometido", x1: pct(l.prometido), x2: pct(l.prometido), y1: 3, y2: 21 }));
-    s.append(svg("line", { x1: pct(l.mediana), x2: pct(l.mediana), y1: 5, y2: 19, stroke: "#e3e5e1", "stroke-width": 7, "stroke-linecap": "round" }));
-    s.append(svg("line", { x1: pct(l.mediana), x2: pct(l.mediana), y1: 6, y2: 18, stroke: "#1e252b", "stroke-width": 3, "stroke-linecap": "round" }));
-    return s;
-  }
-
-  let linhaSelecionada = null;
-  const listaRanking = document.getElementById("ranking");
-  top.forEach((l, i) => {
-    const textoDica = `Espera típica ${fmt(l.mediana)} min. Menor ${l.minimo} min, maior ${l.maximo} min. Promete a cada ${l.prometido} min.`;
-    const botao = el("button", {
-      class: "linha-btn",
-      type: "button",
-      "aria-pressed": "false",
-      "aria-label": `Linha ${l.codigo} para ${l.destino}. ${textoDica} Mostrar no mapa.`,
-      onclick: () => {
-        const mesma = linhaSelecionada === l.codigo;
-        linhaSelecionada = mesma ? null : l.codigo;
-        listaRanking.querySelectorAll(".linha-btn").forEach((b) => b.setAttribute("aria-pressed", "false"));
-        if (!mesma) botao.setAttribute("aria-pressed", "true");
-        destacarLinha(linhaSelecionada);
-      },
-      onmousemove: (e) => mostrarDica(textoDica, e.clientX, e.clientY),
-      onmouseleave: esconderDica,
-      onfocus: () => { const r = botao.getBoundingClientRect(); mostrarDica(textoDica, r.left + 160, r.bottom - 8); },
-      onblur: esconderDica,
-    },
-      led(l.codigo, l.destino),
-      el("span", { class: "linha-btn__dados" },
-        el("p", { class: "linha-btn__frase", html: `Promete <strong>${l.prometido} min</strong>, hoje de ${l.minimo} a ${l.maximo}` }),
-        faixa(l)));
-    listaRanking.append(el("li", { class: "ranking__item" }, botao));
-  });
 
   function tabela(cabecalho, linhas, numericas) {
     return el("table", {},
@@ -264,99 +392,122 @@
       el("tbody", {}, linhas.map((cols) => el("tr", {}, cols.map((c, i) => el("td", { class: numericas.includes(i) ? "num" : "" }, String(c)))))));
   }
 
-  document.getElementById("tabela-linhas").append(tabela(
-    ["Linha", "Destino", "Promete (min)", "Menor", "Típica", "Maior"],
-    top.map((l) => [l.codigo, l.destino, l.prometido, l.minimo, fmt(l.mediana), l.maximo]),
-    [2, 3, 4, 5]));
+  function montarCidade() {
+    const top = [...D.linhas].sort((a, b) => b.irregularidade - a.irregularidade).slice(0, 10);
+    const maxEscala = Math.ceil(Math.max(...top.map((l) => l.maximo)) / 15) * 15;
+    const pct = (m) => (m / maxEscala) * 100 + "%";
 
-  // ---------- Comboios ----------
-
-  const listaComboios = document.getElementById("comboios");
-  D.comboios.forEach((c) => {
-    const l = linhaPorCodigo.get(c.linha);
-    listaComboios.append(el("li", {},
-      el("button", {
-        class: "comboio-btn",
-        type: "button",
-        onclick: () => {
-          const o = D.onibus.find((x) => x.prefixo === c.prefixos[0]);
-          destacarLinha(null);
-          mapa.flyTo({ center: posicao(o), zoom: 14.5, duration: menosMovimento ? 0 : 1200 });
-        },
-      },
-        led(l.codigo, l.destino),
-        el("span", {},
-          el("p", { class: "comboio-btn__frase" }, `${c.quantidade} ônibus a ${c.distanciaMetros} m um do outro`),
-          el("p", { class: "comboio-btn__onde" }, `${c.rua}, juntos há ${c.minutosJuntos} min`)))));
-  });
-
-  // ---------- Regiões ----------
-
-  const regioesOrdenadas = [...D.regioes].sort((a, b) => b.excessoMedio - a.excessoMedio);
-  const maxExcesso = Math.max(...regioesOrdenadas.map((r) => r.excessoMedio)) || 1;
-  const listaRegioes = document.getElementById("regioes");
-  regioesOrdenadas.forEach((r) => {
-    listaRegioes.append(el("li", { class: "regiao" },
-      el("span", { class: "regiao__nome" }, el("i", { class: "regiao__cor", style: `background:${r.cor}` }), r.nome),
-      el("span", { class: "regiao__barra" },
-        el("span", { class: "regiao__preenchimento", style: `display:block;width:${(r.excessoMedio / maxExcesso) * 100}%;background:${r.cor}` })),
-      el("span", { class: "regiao__valor" }, `+${fmt(r.excessoMedio)} min`),
-      el("p", { class: "regiao__pior" }, `Pior linha: ${r.pior}`)));
-  });
-  document.getElementById("tabela-regioes").append(tabela(
-    ["Região", "Linhas", "Maior espera além do prometido (min)", "Pior linha"],
-    regioesOrdenadas.map((r) => [r.nome, r.linhas, fmt(r.excessoMedio), r.pior]),
-    [1, 2]));
-
-  // ---------- Meu ponto ----------
-
-  const lista = document.getElementById("lista-pontos");
-  D.pontos.forEach((p) => lista.append(el("option", { value: p.nome })));
-
-  const chegadas = document.getElementById("chegadas");
-  function mostrarPonto(texto) {
-    chegadas.replaceChildren();
-    const busca = texto.trim().toLowerCase();
-    const ponto = busca && D.pontos.find((p) => p.nome.toLowerCase().includes(busca));
-    if (!ponto) {
-      chegadas.append(el("p", { class: "vazio" },
-        busca
-          ? `Nenhum ponto encontrado com "${texto.trim()}". Tente o nome da avenida ou do terminal.`
-          : `Escolha um ponto para ver os próximos ônibus. Por exemplo: ${D.pontos[0].nome}.`));
-      return;
+    const ranking = document.getElementById("ranking");
+    const regua = svg("svg", { role: "presentation" });
+    for (let m = 0; m <= maxEscala; m += 15) {
+      const t = svg("text", { x: pct(m), y: 11, "text-anchor": m === 0 ? "start" : m === maxEscala ? "end" : "middle", class: "faixa__rotulo" });
+      t.textContent = m === maxEscala ? `${m} min` : String(m);
+      regua.append(t);
     }
-    const primeiro = ponto.chegadas[0];
-    chegadas.append(
-      el("p", { class: "chegadas__nome" }, ponto.nome),
-      el("ul", { class: "chegadas__quadro" },
-        ponto.chegadas.map((c) => el("li", { class: "chegada" },
-          el("span", { class: "chegada__linha" }, c.linha),
-          el("span", { class: "chegada__destino" }, c.destino),
-          el("span", { class: "chegada__min" }, `${c.nossa} min`)))),
-      el("p", { class: "chegadas__nota" },
-        `Previsão do Observatório. Para a ${primeiro.linha}, a SPTrans diz ${primeiro.oficial} min.`));
-  }
-  document.getElementById("busca-ponto").addEventListener("input", (e) => mostrarPonto(e.target.value));
-  mostrarPonto("");
+    ranking.append(el("div", { class: "escala", "aria-hidden": "true" }, el("span", {}), regua));
 
-  // ---------- Abas ----------
+    let selecionada = null;
+    top.forEach((l) => {
+      const texto = `Espera típica ${fmt(l.mediana)} min. Menor ${l.minimo}, maior ${l.maximo}. Promete a cada ${l.prometido} min.`;
+      const f = svg("svg", { class: "faixa", "aria-hidden": "true" });
+      f.append(svg("line", { class: "faixa__trilho", x1: "0%", x2: "100%", y1: 10, y2: 10 }));
+      f.append(svg("rect", { class: "faixa__corpo", x: pct(l.minimo), width: pct(l.maximo - l.minimo), y: 8, height: 4, rx: 2 }));
+      f.append(svg("line", { class: "faixa__prometido", x1: pct(l.prometido), x2: pct(l.prometido), y1: 2, y2: 18 }));
+      f.append(svg("line", { x1: pct(l.mediana), x2: pct(l.mediana), y1: 3, y2: 17, stroke: "#ffffff", "stroke-width": 7, "stroke-linecap": "round" }));
+      f.append(svg("line", { x1: pct(l.mediana), x2: pct(l.mediana), y1: 4, y2: 16, stroke: TINTA, "stroke-width": 3, "stroke-linecap": "round" }));
 
-  const abas = [...document.querySelectorAll(".aba")];
-  function ativar(aba, focar) {
-    abas.forEach((a) => {
-      const ativa = a === aba;
-      a.setAttribute("aria-selected", String(ativa));
-      a.tabIndex = ativa ? 0 : -1;
-      document.getElementById(a.getAttribute("aria-controls")).hidden = !ativa;
+      const botao = el("button", {
+        type: "button",
+        class: "ranking-item",
+        "aria-pressed": "false",
+        "aria-label": `Linha ${l.codigo} para ${l.destino}. ${texto} Mostrar no mapa.`,
+        onclick: () => {
+          const mesma = selecionada === l.codigo;
+          selecionada = mesma ? null : l.codigo;
+          ranking.querySelectorAll(".ranking-item").forEach((b) => b.setAttribute("aria-pressed", "false"));
+          if (!mesma) botao.setAttribute("aria-pressed", "true");
+          destacarLinha(selecionada);
+        },
+        onmousemove: (e) => mostrarDica(texto, e.clientX, e.clientY),
+        onmouseleave: esconderDica,
+        onblur: esconderDica,
+      },
+        chipLinha(l.codigo),
+        el("span", { class: "ranking-item__dados" },
+          el("span", { class: "ranking-item__frase", html: `Promete <b>${l.prometido} min</b>, hoje de ${l.minimo} a ${l.maximo}` }),
+          f));
+      ranking.append(botao);
     });
-    if (focar) aba.focus();
+    document.getElementById("tabela-linhas").append(tabela(
+      ["Linha", "Destino", "Promete (min)", "Menor", "Típica", "Maior"],
+      top.map((l) => [l.codigo, l.destino, l.prometido, l.minimo, fmt(l.mediana), l.maximo]),
+      [2, 3, 4, 5]));
+
+    const comboios = document.getElementById("comboios");
+    D.comboios.forEach((c) => {
+      comboios.append(el("li", {},
+        el("button", {
+          type: "button",
+          class: "comboio",
+          onclick: () => {
+            const o = D.onibus.find((x) => x.prefixo === c.prefixos[0]);
+            destacarLinha(null);
+            voar({ center: posicao(o), zoom: 15 });
+          },
+        },
+          chipLinha(c.linha),
+          el("span", {},
+            `${c.quantidade} ônibus a ${c.distanciaMetros} m um do outro`,
+            el("span", { class: "comboio__onde" }, `${c.rua}, juntos há ${c.minutosJuntos} min`)))));
+    });
+
+    const regioes = [...D.regioes].sort((a, b) => b.excessoMedio - a.excessoMedio);
+    const maxExcesso = Math.max(...regioes.map((r) => r.excessoMedio)) || 1;
+    const listaRegioes = document.getElementById("regioes");
+    regioes.forEach((r) => {
+      listaRegioes.append(el("li", { class: "regiao" },
+        el("span", { class: "regiao__nome" }, r.nome),
+        el("span", { class: "regiao__barra" },
+          el("span", { class: "regiao__preenchimento", style: `width:${(r.excessoMedio / maxExcesso) * 100}%;background:${r.cor}` })),
+        el("span", { class: "regiao__valor" }, `+${fmt(r.excessoMedio)} min`)));
+    });
+    document.getElementById("tabela-regioes").append(tabela(
+      ["Região", "Linhas", "Maior espera além do prometido (min)", "Pior linha"],
+      regioes.map((r) => [r.nome, r.linhas, fmt(r.excessoMedio), r.pior]),
+      [1, 2]));
+  }
+
+  // ---------- Modos ----------
+
+  const botaoPerto = document.getElementById("modo-perto");
+  const botaoCidade = document.getElementById("modo-cidade");
+  function trocarModo(novo) {
+    modo = novo;
+    botaoPerto.setAttribute("aria-pressed", String(novo === "perto"));
+    botaoCidade.setAttribute("aria-pressed", String(novo === "cidade"));
+    document.getElementById("vista-perto").hidden = novo !== "perto";
+    document.getElementById("vista-cidade").hidden = novo !== "cidade";
+    folha.scrollTop = 0;
     esconderDica();
+    destacarLinha(null);
+    if (novo === "perto") voar({ center: centro, zoom: 15.5 });
+    else voar({ center: [-46.63, -23.57], zoom: 10.2 });
   }
-  abas.forEach((a, i) => {
-    a.addEventListener("click", () => ativar(a));
-    a.addEventListener("keydown", (e) => {
-      if (e.key === "ArrowRight") ativar(abas[(i + 1) % abas.length], true);
-      if (e.key === "ArrowLeft") ativar(abas[(i - 1 + abas.length) % abas.length], true);
-    });
-  });
+  botaoPerto.addEventListener("click", () => trocarModo("perto"));
+  botaoCidade.addEventListener("click", () => trocarModo("cidade"));
+
+  // ---------- Início ----------
+
+  montarCidade();
+
+  // Para testar sem GPS: ?lat=-23.56&lon=-46.65 simula a posição do usuário.
+  const params = new URLSearchParams(location.search);
+  const latTeste = parseFloat(params.get("lat"));
+  const lonTeste = parseFloat(params.get("lon"));
+  if (!Number.isNaN(latTeste) && !Number.isNaN(lonTeste)) {
+    aoLocalizar({ coords: { latitude: latTeste, longitude: lonTeste, accuracy: 25 } });
+  } else {
+    definirCentro(SE, "aguardando");
+    pedirLocalizacao();
+  }
 })();

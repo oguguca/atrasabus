@@ -18,9 +18,11 @@ Módulo 1 (coleta), em andamento:
 
 Site (`web/`), primeira versão com **dados simulados**:
 
-- [x] Mapa ao vivo da frota (MapLibre + OpenFreeMap), comboios em destaque
-- [x] Ranking das linhas que mais fazem esperar (faixa da menor à maior espera)
-- [x] Comboios agora, ranking por região da SPTrans e "meu ponto"
+- [x] Parte da localização do usuário: paradas mais próximas e próximos ônibus
+  (sem permissão ou fora de SP, mostra a região da Sé e explica o motivo)
+- [x] Aviso quando dois ônibus da mesma linha chegam juntos e o próximo demora
+- [x] Mapa ao vivo com cada ônibus na cor da sua região (a pintura da SPTrans)
+- [x] "A cidade": linhas que mais fazem esperar, comboios e ranking por região
 - [ ] Ligar na nossa API quando a coleta real começar
 
 Para abrir o site localmente:
@@ -28,7 +30,10 @@ Para abrir o site localmente:
 ```powershell
 python -m http.server 8765 --directory web
 # depois abra http://127.0.0.1:8765
+# para simular uma posição sem GPS: http://127.0.0.1:8765/?lat=-23.5614&lon=-46.6559
 ```
+
+A localização é usada só no navegador: nenhuma coordenada é enviada a servidor.
 
 ## Rodando o coletor
 

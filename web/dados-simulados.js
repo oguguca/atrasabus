@@ -180,5 +180,106 @@
     return { nome, chegadas };
   });
 
-  window.DADOS_SIMULADOS = { REGIOES, linhas, onibus, comboios, regioes, pontos };
+  // ---------- Arredores do usuário ----------
+  // Gera linhas, ônibus e paradas fictícias em volta de uma coordenada, para a
+  // tela "perto de você" funcionar em qualquer lugar de SP antes da coleta real.
+  // A semente vem da coordenada arredondada: o mesmo lugar gera os mesmos dados.
+  function gerarArredores(lon, lat) {
+    const r = gerador(Math.round(lat * 1000) * 7919 + Math.round(lon * 1000));
+    const ent = (a, b) => a + r() * (b - a);
+    const int = (a, b) => Math.floor(ent(a, b + 1));
+    const esc = (lista) => lista[Math.floor(r() * lista.length)];
+
+    const mLat = 111320;
+    const mLon = 111320 * Math.cos((lat * Math.PI) / 180);
+    const deslocar = (metros, angulo, de) => [
+      (de || [lon, lat])[0] + (Math.cos(angulo) * metros) / mLon,
+      (de || [lon, lat])[1] + (Math.sin(angulo) * metros) / mLat,
+    ];
+    const distancia = (a, b) => Math.hypot((a[0] - b[0]) * mLon, (a[1] - b[1]) * mLat);
+
+    // 4 linhas que atravessam a vizinhança.
+    const locais = [];
+    for (let i = 0; i < 4; i++) {
+      const regiao = esc(REGIOES);
+      const ang = ent(0, Math.PI);
+      const perto = deslocar(ent(40, 260), ent(0, Math.PI * 2));
+      const ini = deslocar(2200, ang, perto);
+      const fim = deslocar(2200, ang + Math.PI, perto);
+      const meio1 = deslocar(ent(-180, 180), ang + Math.PI / 2, perto);
+      const pts = [];
+      for (let k = 0; k < 60; k++) {
+        const t = k / 59;
+        const a = (1 - t) * (1 - t);
+        const b = 2 * (1 - t) * t;
+        const c = t * t;
+        pts.push([a * ini[0] + b * meio1[0] + c * fim[0], a * ini[1] + b * meio1[1] + c * fim[1]]);
+      }
+      let codigo;
+      do {
+        codigo = `${regiao.id}${int(10, 99)}${esc(["0", "1", "2", "A", "C"])}-10`;
+      } while (codigosUsados.has(codigo));
+      codigosUsados.add(codigo);
+      locais.push({
+        codigo,
+        regiao: regiao.id,
+        origem: esc(regiao.destinos),
+        destino: esc(DESTINOS_CENTRO),
+        prometido: esc([8, 10, 12, 15]),
+        pontos: pts,
+        local: true,
+      });
+    }
+
+    // Ônibus nas linhas locais; a primeira tem dois andando juntos.
+    const onibusLocais = [];
+    let pref = 50000 + int(0, 900);
+    locais.forEach((l, i) => {
+      const qtd = int(3, 5);
+      const vel = ent(0.0012, 0.0022);
+      for (let k = 0; k < qtd; k++) {
+        onibusLocais.push({ prefixo: String(pref++), linha: l.codigo, t: r(), sentido: r() < 0.5 ? 1 : -1, velocidade: vel });
+      }
+      if (i === 0) {
+        const grupo = onibusLocais.filter((o) => o.linha === l.codigo).slice(0, 2);
+        grupo.forEach((o, j) => { o.t = 0.38 + j * 0.006; o.sentido = 1; o.comboio = true; });
+        l.comboio = true;
+      }
+    });
+
+    // Paradas sobre as linhas locais, perto do usuário.
+    const paradas = [];
+    locais.forEach((l, i) => {
+      let melhor = 0;
+      l.pontos.forEach((p, k) => {
+        if (distancia(p, [lon, lat]) < distancia(l.pontos[melhor], [lon, lat])) melhor = k;
+      });
+      [melhor, Math.min(59, melhor + int(3, 6))].slice(0, i < 2 ? 2 : 1).forEach((k) => {
+        const coord = l.pontos[k];
+        // Paradas a menos de 120 m de outra viram uma só.
+        if (paradas.some((p) => distancia(p.coord, coord) < 120)) return;
+        const passam = [l, ...locais.filter((o) => o !== l && r() < 0.35)];
+        const chegadas = [];
+        passam.forEach((linha) => {
+          const primeira = int(1, 9);
+          if (linha.comboio) {
+            chegadas.push({ linha: linha.codigo, destino: linha.destino, nossa: primeira, oficial: primeira + int(-1, 4) });
+            chegadas.push({ linha: linha.codigo, destino: linha.destino, nossa: primeira + 1, oficial: primeira + 1 + int(0, 5), junto: true });
+            chegadas.push({ linha: linha.codigo, destino: linha.destino, nossa: primeira + int(22, 30), oficial: primeira + linha.prometido });
+          } else {
+            const segunda = primeira + linha.prometido + int(-4, 9);
+            chegadas.push({ linha: linha.codigo, destino: linha.destino, nossa: primeira, oficial: Math.max(1, primeira + int(-2, 4)) });
+            chegadas.push({ linha: linha.codigo, destino: linha.destino, nossa: segunda, oficial: primeira + linha.prometido });
+          }
+        });
+        chegadas.sort((a, b) => a.nossa - b.nossa);
+        paradas.push({ codigo: String(int(1000, 9999)), coord, distancia: Math.round(distancia(coord, [lon, lat])), chegadas });
+      });
+    });
+    paradas.sort((a, b) => a.distancia - b.distancia);
+
+    return { linhas: locais, onibus: onibusLocais, paradas };
+  }
+
+  window.DADOS_SIMULADOS = { REGIOES, linhas, onibus, comboios, regioes, pontos, gerarArredores };
 })();
