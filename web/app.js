@@ -22,7 +22,8 @@
     arredores: { linhas: [], onibus: [], paradas: [], geradoEm: Date.now() },
     rodada: 0,
     centro: SE,
-    voce: null,          // { coord, precisao } quando a posição é do usuário
+    ruas: null,          // trajetos tirados das ruas do mapa, quando disponíveis
+    voce: null,         // { coord, precisao } quando a posição é do usuário
     local: null,         // usuario | aguardando | negado | indisponivel | fora | sem-suporte
     modo: "perto",       // perto | cidade | linha
     modoAntesDaLinha: "perto",
@@ -161,18 +162,38 @@
   const todasLinhas = () => D.linhas.concat(estado.arredores.linhas);
   const todosOnibus = () => D.onibus.concat(estado.arredores.onibus);
 
+  // Distância acumulada ao longo do trajeto (metros), calculada uma vez por linha.
+  function medir(l) {
+    if (!l.acum) {
+      l.acum = [0];
+      for (let i = 1; i < l.pontos.length; i++) l.acum.push(l.acum[i - 1] + metros(l.pontos[i - 1], l.pontos[i]));
+      l.comprimento = l.acum[l.acum.length - 1] || 1;
+    }
+    return l;
+  }
+
+  // Posição pela distância percorrida, não pelo índice do ponto: assim a
+  // velocidade fica constante mesmo com pontos espaçados de forma irregular.
   function posicao(o) {
-    const pts = linhaPorCodigo.get(o.linha).pontos;
-    const x = o.t * (pts.length - 1);
-    const i = Math.min(Math.floor(x), pts.length - 2);
-    const f = x - i;
-    return [pts[i][0] + (pts[i + 1][0] - pts[i][0]) * f, pts[i][1] + (pts[i + 1][1] - pts[i][1]) * f];
+    const l = medir(linhaPorCodigo.get(o.linha));
+    const alvo = o.t * l.comprimento;
+    let lo = 0;
+    let hi = l.acum.length - 1;
+    while (hi - lo > 1) {
+      const m = (lo + hi) >> 1;
+      if (l.acum[m] <= alvo) lo = m; else hi = m;
+    }
+    const trecho = l.acum[hi] - l.acum[lo] || 1;
+    const f = (alvo - l.acum[lo]) / trecho;
+    const a = l.pontos[lo];
+    const b = l.pontos[hi];
+    return [a[0] + (b[0] - a[0]) * f, a[1] + (b[1] - a[1]) * f];
   }
 
   const colecao = (features) => ({ type: "FeatureCollection", features });
   const geoOnibus = () => colecao(todosOnibus().map((o) => ({
     type: "Feature",
-    properties: { prefixo: o.prefixo, linha: o.linha, comboio: !!o.comboio, cor: regiaoPorId.get(linhaPorCodigo.get(o.linha).regiao).cor },
+    properties: { prefixo: o.prefixo, linha: o.linha, comboio: !!o.comboio, local: !!o.local, cor: regiaoPorId.get(linhaPorCodigo.get(o.linha).regiao).cor },
     geometry: { type: "Point", coordinates: posicao(o) },
   })));
   const geoTrajetos = () => colecao(todasLinhas().map((l) => ({
@@ -198,9 +219,11 @@
     mapa.getSource("voce").setData(geoVoce());
   }
 
-  function andar() {
+  // Avança cada ônibus "segundos" de tempo, na velocidade dele (m/s).
+  function andar(segundos) {
     todosOnibus().forEach((o) => {
-      o.t += o.velocidade * o.sentido * (menosMovimento ? 30 : 1);
+      const l = medir(linhaPorCodigo.get(o.linha));
+      o.t += ((o.vms * segundos) / l.comprimento) * o.sentido;
       if (o.t > 1) { o.t = 2 - o.t; o.sentido = -1; }
       if (o.t < 0) { o.t = -o.t; o.sentido = 1; }
     });
@@ -208,12 +231,21 @@
     if (fonte) fonte.setData(geoOnibus());
   }
 
+  // Opacidade dos ônibus. De perto (zoom 13,5+), só aparecem os do bairro, que
+  // andam por ruas reais; os da cidade inteira ainda seguem trajetos inventados.
+  // Com uma linha aberta, os ônibus das outras linhas ficam apagados.
+  function opacidadeOnibus(codigo) {
+    const base = codigo ? ["case", ["==", ["get", "linha"], codigo], 1, 0.18] : 1;
+    const deParte = codigo ? ["any", ["get", "local"], ["==", ["get", "linha"], codigo]] : ["get", "local"];
+    return ["interpolate", ["linear"], ["zoom"], 12.5, base, 13.5, ["case", deParte, base, 0]];
+  }
+
   // Destaca uma linha no mapa (ou limpa, com null): trajeto na cor da região,
   // os outros ônibus ficam apagados.
   function destacarLinhaNoMapa(codigo) {
     if (!mapa.getLayer("trajeto-destaque")) return;
     mapa.setFilter("trajeto-destaque", ["==", ["get", "codigo"], codigo || ""]);
-    const opacidade = codigo ? ["case", ["==", ["get", "linha"], codigo], 1, 0.18] : 1;
+    const opacidade = opacidadeOnibus(codigo);
     ["onibus", "comboio"].forEach((c) => {
       mapa.setPaintProperty(c, "circle-opacity", opacidade);
       mapa.setPaintProperty(c, "circle-stroke-opacity", opacidade);
@@ -288,6 +320,8 @@
         "circle-color": ["get", "cor"],
         "circle-stroke-color": "#ffffff",
         "circle-stroke-width": 1.5,
+        "circle-opacity": opacidadeOnibus(null),
+        "circle-stroke-opacity": opacidadeOnibus(null),
       },
     });
     mapa.addLayer({
@@ -298,6 +332,8 @@
         "circle-color": ["get", "cor"],
         "circle-stroke-color": TINTA,
         "circle-stroke-width": 3,
+        "circle-opacity": opacidadeOnibus(null),
+        "circle-stroke-opacity": opacidadeOnibus(null),
       },
     });
     mapa.addLayer({
@@ -328,8 +364,90 @@
       selecionarParada(e.features[0].properties.codigo, { rolar: true });
     });
 
-    setInterval(andar, menosMovimento ? 30000 : 1000);
+    // 5 passos por segundo deixam o movimento suave; com "reduzir movimento",
+    // um salto a cada 30 s, no ritmo do coletor real.
+    const passo = menosMovimento ? 30 : 0.2;
+    setInterval(() => andar(passo), passo * 1000);
   });
+
+  // ---------- Ruas reais para os ônibus do bairro ----------
+  // Lê as avenidas e ruas principais dos dados do próprio mapa (já baixados
+  // para desenhar a tela) e emenda os pedaços em trajetos de 1 a 3 km.
+  // Nada sai do navegador. Quando o GTFS da SPTrans entrar, os trajetos reais
+  // das linhas substituem isto.
+  function trajetosDasRuas(centro) {
+    const fonte = Object.entries(mapa.getStyle().sources).find(([, s]) => s.type === "vector");
+    if (!fonte) return [];
+    let feicoes;
+    try {
+      feicoes = mapa.querySourceFeatures(fonte[0], { sourceLayer: "transportation" });
+    } catch (e) {
+      return [];
+    }
+    const CLASSES = new Set(["trunk", "primary", "secondary", "tertiary"]);
+    const pedacos = [];
+    feicoes.forEach((f) => {
+      if (!CLASSES.has(f.properties.class) || f.properties.brunnel === "tunnel") return;
+      const g = f.geometry;
+      const linhas = g.type === "LineString" ? [g.coordinates] : g.type === "MultiLineString" ? g.coordinates : [];
+      linhas.forEach((c) => { if (c.length >= 2) pedacos.push(c); });
+    });
+    if (!pedacos.length) return [];
+
+    const chave = (p) => `${p[0].toFixed(4)},${p[1].toFixed(4)}`;
+    const porPonta = new Map();
+    pedacos.forEach((s, i) => {
+      [[s[0], 0], [s[s.length - 1], 1]].forEach(([p, ponta]) => {
+        const k = chave(p);
+        if (!porPonta.has(k)) porPonta.set(k, []);
+        porPonta.get(k).push({ i, ponta });
+      });
+    });
+    const rumo = (a, b) => Math.atan2(b[1] - a[1], (b[0] - a[0]) * Math.cos((a[1] * Math.PI) / 180));
+    const usados = new Set();
+
+    // Emenda pedaços no fim do caminho, preferindo seguir reto (curvas até 60°).
+    function estender(caminho, total) {
+      for (let passos = 0; passos < 300 && total < 3000; passos++) {
+        const fim = caminho[caminho.length - 1];
+        const ant = caminho[caminho.length - 2];
+        const atual = rumo(ant, fim);
+        let melhor = null;
+        let menorGiro = Infinity;
+        (porPonta.get(chave(fim)) || []).forEach((c) => {
+          if (usados.has(c.i)) return;
+          const s = c.ponta === 0 ? pedacos[c.i] : pedacos[c.i].slice().reverse();
+          let giro = Math.abs(rumo(s[0], s[1]) - atual);
+          if (giro > Math.PI) giro = 2 * Math.PI - giro;
+          if (Number.isFinite(giro) && giro < menorGiro) { menorGiro = giro; melhor = { c, s }; }
+        });
+        if (!melhor || menorGiro > Math.PI / 3) break;
+        usados.add(melhor.c.i);
+        for (let k = 1; k < melhor.s.length; k++) {
+          total += metros(caminho[caminho.length - 1], melhor.s[k]);
+          caminho.push(melhor.s[k]);
+        }
+      }
+      return total;
+    }
+
+    const meio = (s) => s[Math.floor(s.length / 2)];
+    const ordem = pedacos.map((s, i) => i).sort((a, b) => metros(meio(pedacos[a]), centro) - metros(meio(pedacos[b]), centro));
+    const caminhos = [];
+    for (const i of ordem) {
+      if (caminhos.length >= 4) break;
+      if (usados.has(i) || metros(meio(pedacos[i]), centro) > 900) continue;
+      usados.add(i);
+      let caminho = pedacos[i].slice();
+      let total = 0;
+      for (let k = 1; k < caminho.length; k++) total += metros(caminho[k - 1], caminho[k]);
+      total = estender(caminho, total);
+      caminho.reverse();
+      total = estender(caminho, total);
+      if (total >= 700) caminhos.push(caminho);
+    }
+    return caminhos;
+  }
 
   // ---------- Folha arrastável (celular) ----------
 
@@ -439,7 +557,7 @@
 
   function carregarArredores() {
     estado.arredores.linhas.forEach((l) => linhaPorCodigo.delete(l.codigo));
-    estado.arredores = D.gerarArredores(estado.centro[0], estado.centro[1], estado.rodada);
+    estado.arredores = D.gerarArredores(estado.centro[0], estado.centro[1], estado.rodada, estado.ruas);
     estado.arredores.linhas.forEach((l) => linhaPorCodigo.set(l.codigo, l));
     estado.atualizadoEm = new Date();
   }
@@ -450,12 +568,26 @@
     estado.voce = situacao === "usuario" ? { coord, precisao } : null;
     estado.parada = null;
     estado.rodada = 0;
+    estado.ruas = null;
     carregarArredores();
     atualizarFontes();
     marcarParadaNoMapa(null);
     mostrarEstadoLocal(situacao, precisao);
     mostrarParadas();
     if (estado.modo === "perto") voar({ center: coord, zoom: 15.5 });
+
+    // Quando o mapa terminar de carregar o bairro, troca as curvas por ruas reais.
+    const alvo = coord;
+    const tentarRuas = () => {
+      if (estado.centro !== alvo) return;
+      const ruas = trajetosDasRuas(alvo);
+      if (ruas.length < 2) return;
+      estado.ruas = ruas;
+      carregarArredores();
+      atualizarFontes();
+      mostrarParadas();
+    };
+    mapa.once("idle", tentarRuas);
   }
 
   function aoLocalizar(pos) {
@@ -575,10 +707,10 @@
   setInterval(() => {
     const decorrido = (Date.now() - estado.arredores.geradoEm) / 60000;
     if (decorrido > 20) {
+      // Nova rodada inteira (linhas, ônibus e chegadas andam juntos: os
+      // ônibus antigos apontam para linhas que deixam de existir).
       estado.rodada += 1;
-      const onibusAntigos = estado.arredores.onibus;
       carregarArredores();
-      estado.arredores.onibus = onibusAntigos; // mantém os ônibus no lugar
       atualizarFontes();
     }
     estado.atualizadoEm = new Date();

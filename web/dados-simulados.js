@@ -121,7 +121,7 @@
         linha: l.codigo,
         t: aleatorio(),
         sentido: aleatorio() < 0.5 ? 1 : -1,
-        velocidade: entre(0.0004, 0.0011),
+        vms: entre(3.5, 6.5), // metros por segundo (13 a 23 km/h, típico de SP)
       });
     }
   });
@@ -133,11 +133,11 @@
     const grupo = onibus.filter((o) => o.linha === l.codigo).slice(0, inteiro(2, 3));
     const base = entre(0.2, 0.8);
     const sentido = grupo[0].sentido;
-    const velocidade = grupo[0].velocidade;
+    const vms = grupo[0].vms;
     grupo.forEach((o, i) => {
       o.t = base + i * 0.003;
       o.sentido = sentido;
-      o.velocidade = velocidade;
+      o.vms = vms;
       o.comboio = true;
     });
     l.comboio = true;
@@ -185,7 +185,8 @@
   // tela "perto de você" funcionar em qualquer lugar de SP antes da coleta real.
   // A semente vem da coordenada arredondada: o mesmo lugar gera os mesmos dados.
   // "rodada" muda a semente para gerar novas chegadas quando as antigas passam.
-  function gerarArredores(lon, lat, rodada) {
+  // "ruas" (opcional): trajetos tirados das ruas do mapa; sem eles, usa curvas.
+  function gerarArredores(lon, lat, rodada, ruas) {
     const r = gerador(Math.round(lat * 1000) * 7919 + Math.round(lon * 1000) + (rodada || 0) * 104729);
     const ent = (a, b) => a + r() * (b - a);
     const int = (a, b) => Math.floor(ent(a, b + 1));
@@ -199,22 +200,28 @@
     ];
     const distancia = (a, b) => Math.hypot((a[0] - b[0]) * mLon, (a[1] - b[1]) * mLat);
 
-    // 4 linhas que atravessam a vizinhança.
+    // Até 4 linhas que atravessam a vizinhança.
     const locais = [];
-    for (let i = 0; i < 4; i++) {
+    const quantasLocais = ruas && ruas.length ? Math.min(4, ruas.length) : 4;
+    for (let i = 0; i < quantasLocais; i++) {
       const regiao = esc(REGIOES);
-      const ang = ent(0, Math.PI);
-      const perto = deslocar(ent(40, 260), ent(0, Math.PI * 2));
-      const ini = deslocar(2200, ang, perto);
-      const fim = deslocar(2200, ang + Math.PI, perto);
-      const meio1 = deslocar(ent(-180, 180), ang + Math.PI / 2, perto);
-      const pts = [];
-      for (let k = 0; k < 60; k++) {
-        const t = k / 59;
-        const a = (1 - t) * (1 - t);
-        const b = 2 * (1 - t) * t;
-        const c = t * t;
-        pts.push([a * ini[0] + b * meio1[0] + c * fim[0], a * ini[1] + b * meio1[1] + c * fim[1]]);
+      let pts;
+      if (ruas && ruas.length) {
+        pts = ruas[i];
+      } else {
+        const ang = ent(0, Math.PI);
+        const perto = deslocar(ent(40, 260), ent(0, Math.PI * 2));
+        const ini = deslocar(2200, ang, perto);
+        const fim = deslocar(2200, ang + Math.PI, perto);
+        const meio1 = deslocar(ent(-180, 180), ang + Math.PI / 2, perto);
+        pts = [];
+        for (let k = 0; k < 60; k++) {
+          const t = k / 59;
+          const a = (1 - t) * (1 - t);
+          const b = 2 * (1 - t) * t;
+          const c = t * t;
+          pts.push([a * ini[0] + b * meio1[0] + c * fim[0], a * ini[1] + b * meio1[1] + c * fim[1]]);
+        }
       }
       let codigo;
       do {
@@ -246,13 +253,13 @@
     let pref = 50000 + int(0, 900);
     locais.forEach((l, i) => {
       const qtd = int(3, 5);
-      const vel = ent(0.0012, 0.0022);
+      const vms = ent(3.5, 6.5);
       for (let k = 0; k < qtd; k++) {
-        onibusLocais.push({ prefixo: String(pref++), linha: l.codigo, t: r(), sentido: r() < 0.5 ? 1 : -1, velocidade: vel });
+        onibusLocais.push({ prefixo: String(pref++), linha: l.codigo, t: r(), sentido: r() < 0.5 ? 1 : -1, vms, local: true });
       }
       if (i === 0) {
         const grupo = onibusLocais.filter((o) => o.linha === l.codigo).slice(0, 2);
-        grupo.forEach((o, j) => { o.t = 0.38 + j * 0.006; o.sentido = 1; o.comboio = true; });
+        grupo.forEach((o, j) => { o.t = 0.38 + j * 0.012; o.sentido = 1; o.comboio = true; });
         l.comboio = true;
       }
     });
@@ -264,7 +271,11 @@
       l.pontos.forEach((p, k) => {
         if (distancia(p, [lon, lat]) < distancia(l.pontos[melhor], [lon, lat])) melhor = k;
       });
-      [melhor, Math.min(59, melhor + int(3, 6))].slice(0, i < 2 ? 2 : 1).forEach((k) => {
+      const ultimo = l.pontos.length - 1;
+      // Segunda parada uns 300 m adiante na mesma linha.
+      let adiante = melhor;
+      while (adiante < ultimo && distancia(l.pontos[adiante], l.pontos[melhor]) < 300) adiante++;
+      [melhor, adiante].slice(0, i < 2 ? 2 : 1).forEach((k) => {
         const coord = l.pontos[k];
         // Paradas a menos de 120 m de outra viram uma só.
         if (paradas.some((p) => distancia(p.coord, coord) < 120)) return;
