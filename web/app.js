@@ -418,6 +418,7 @@
     indisponivel: "Não deu para descobrir onde você está agora. Mostrando a região da Sé.",
     fora: "Você está fora da cidade de São Paulo. Mostrando a região da Sé.",
     "sem-suporte": "Este navegador não informa a localização. Mostrando a região da Sé.",
+    inseguro: "O navegador só libera a localização em sites com https. Este endereço é http, então estamos mostrando a região da Sé.",
   };
 
   function mostrarEstadoLocal(situacao, precisao) {
@@ -479,6 +480,8 @@
 
   let observador = null;
   function pedirLocalizacao() {
+    // Fora de https (ou localhost) o navegador recusa a localização sem nem perguntar.
+    if (!window.isSecureContext) { mostrarEstadoLocal("inseguro"); return; }
     if (!("geolocation" in navigator)) { mostrarEstadoLocal("sem-suporte"); return; }
     if (observador !== null) navigator.geolocation.clearWatch(observador);
     observador = navigator.geolocation.watchPosition(aoLocalizar, aoFalhar, {
