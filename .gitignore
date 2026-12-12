@@ -1,0 +1,9 @@
+# Snapshots coletados (grandes, ficam só na máquina)
+dados/
+
+# Binários
+*.exe
+/coletor
+
+# Segredos
+.env
