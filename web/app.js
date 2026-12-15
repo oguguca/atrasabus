@@ -15,6 +15,7 @@
   const MAX_PARADAS = 5;
   const TINTA = "#172026";
   const AMBAR = "#e8890c";    // anel dos ônibus andando grudados
+  const CINZA_PARADO = "#8d969e"; // ônibus parado no mesmo lugar há 10 min ou mais
   const menosMovimento = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
   const celular = () => window.matchMedia("(max-width: 760px)").matches;
 
@@ -36,6 +37,7 @@
     veiculos: new Map(),  // prefixo -> { linha, idLinha, destino, horario, acessivel, de, para }
     coletadoEm: null,
     totalCidade: 0,
+    paradosCidade: 0,     // dos da cidade, quantos estão parados no mesmo lugar há 10+ min
     inicioAnimacao: 0,
     daLinha: null,        // id da linha quando os veículos são só dela (tela da linha)
   };
@@ -245,7 +247,8 @@
       id: "onibus", type: "circle", source: "onibus",
       paint: {
         "circle-radius": ["interpolate", ["linear"], ["zoom"], 9, ["case", ["get", "grudado"], 3.5, 2], 15, ["case", ["get", "grudado"], 8, 6.5]],
-        "circle-color": TINTA,
+        // Parado (ponto final, recolhido): está ali de verdade, mas não rodando.
+        "circle-color": ["case", ["get", "parado"], CINZA_PARADO, TINTA],
         "circle-stroke-color": ["case", ["get", "grudado"], AMBAR, "#ffffff"],
         "circle-stroke-width": ["interpolate", ["linear"], ["zoom"], 9, ["case", ["get", "grudado"], 1.5, 0.5], 15, ["case", ["get", "grudado"], 3.5, 1.5]],
         // Posição velha (o ônibus parou de mandar GPS) fica mais apagada.
@@ -267,6 +270,7 @@
       popup.setLngLat(e.features[0].geometry.coordinates)
         .setHTML(`<strong>${v.linha}</strong> para ${nomeProprio(v.destino)}<br>Ônibus ${prefixo}, posição das ${hora(new Date(v.horario * 1000))}` +
           (v.acessivel ? "<br>Acessível" : "") +
+          (v.paradoDesde ? `<br><strong>Parado no mesmo lugar há pelo menos ${Math.floor((v.horario - v.paradoDesde) / 60)} min</strong>` : "") +
           (grudados.prefixos.has(prefixo) ? "<br><strong>Andando grudado em outro da mesma linha</strong>" : ""))
         .addTo(mapa);
     });
@@ -323,6 +327,7 @@
         prefixo,
         idade: Math.round(segundos - v.horario),
         grudado: grudados.prefixos.has(prefixo),
+        parado: Boolean(v.paradoDesde),
       }));
     });
     atualizarFonte("onibus", colecao(feats));
@@ -357,6 +362,7 @@
           destino: x[i.destino],
           horario: x[i.horario],
           acessivel: x[i.acessivel],
+          paradoDesde: i.parado_desde === undefined ? 0 : x[i.parado_desde],
           de: antigo ? posicaoAnimada(antigo, agora) : para,
           para,
         });
@@ -366,6 +372,7 @@
       frota.veiculos = novos;
       frota.coletadoEm = new Date(dados.coletado_em);
       frota.totalCidade = dados.total_cidade;
+      frota.paradosCidade = dados.parados_cidade || 0;
       frota.inicioAnimacao = agora;
       frota.daLinha = daLinha;
       desenharFrota();
@@ -734,18 +741,21 @@
     }
     const porLinha = new Map();
     let total = 0;
+    let parados = 0;
     frota.veiculos.forEach((v) => {
       const d = metros(v.para, estado.centro);
       if (d > RAIO_PERTO) return;
+      if (v.paradoDesde) { parados += 1; return; } // está ali, mas não rodando
       total += 1;
       const l = porLinha.get(v.idLinha) || { id: v.idLinha, letreiro: v.linha, destino: v.destino, n: 0, maisPerto: Infinity };
       l.n += 1;
       l.maisPerto = Math.min(l.maisPerto, d);
       porLinha.set(v.idLinha, l);
     });
-    pertoReal.textContent = total === 0
-      ? `Nenhum ônibus a menos de 1 km ${onde} agora.`
-      : `${plural(total, "ônibus", "ônibus")} a menos de 1 km ${onde} agora.`;
+    pertoReal.textContent = (total === 0
+      ? `Nenhum ônibus rodando a menos de 1 km ${onde} agora`
+      : `${plural(total, "ônibus rodando", "ônibus rodando")} a menos de 1 km ${onde} agora`) +
+      (parados ? ` e ${plural(parados, "parado", "parados")} há 10 min ou mais.` : ".");
 
     const linhas = [...porLinha.values()].sort((a, b) => a.maisPerto - b.maisPerto).slice(0, 10);
     blocoLinhasPerto.hidden = linhas.length === 0;
@@ -795,7 +805,8 @@
   function mostrarLinha() {
     const l = estado.linha;
     if (!l) return;
-    const daLinha = [...frota.veiculos.values()].filter((v) => v.idLinha === l.id);
+    const daLinha = [...frota.veiculos.values()].filter((v) => v.idLinha === l.id && !v.paradoDesde);
+    const paradosDaLinha = [...frota.veiculos.values()].filter((v) => v.idLinha === l.id && v.paradoDesde).length;
     const grupos = grudados.lista.filter((c) => c.id_linha === l.id);
     const nasParadas = estado.paradas
       .map((p) => {
@@ -811,6 +822,10 @@
       agora = daLinha.length
         ? `${plural(daLinha.length, "ônibus rodando", "ônibus rodando")} agora neste sentido.`
         : "Nenhum ônibus desta linha rodando neste sentido agora.";
+      if (paradosDaLinha) {
+        agora += (paradosDaLinha === 1 ? " Outro está parado" : ` Outros ${numero(paradosDaLinha)} estão parados`) +
+          " no mesmo lugar há 10 min ou mais (em cinza no mapa).";
+      }
       if (grupos.length) {
         const n = grupos.reduce((s, c) => s + c.prefixos.length, 0);
         agora += ` ${n} deles andam grudados, em ${plural(grupos.length, "grupo", "grupos")}.`;
@@ -850,7 +865,11 @@
 
   function mostrarCidade() {
     if (frota.online === false) frotaAgora.textContent = "Sem conexão com os dados da SPTrans agora.";
-    else if (frota.totalCidade) frotaAgora.textContent = `${numero(frota.totalCidade)} ônibus rodando agora, segundo a SPTrans.`;
+    else if (frota.totalCidade) {
+      const rodando = frota.totalCidade - frota.paradosCidade;
+      frotaAgora.textContent = `${numero(rodando)} ônibus rodando agora, segundo a SPTrans.` +
+        (frota.paradosCidade ? ` Outros ${numero(frota.paradosCidade)} estão parados no mesmo lugar há 10 min ou mais (em cinza no mapa).` : "");
+    }
 
     listaGrudados.replaceChildren();
     if (frota.online !== true) return;

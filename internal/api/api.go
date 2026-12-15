@@ -25,21 +25,22 @@ import (
 // Campos descreve a ordem dos valores em cada veículo da resposta. Cada
 // veículo vai como lista, e não como objeto, para a resposta da frota inteira
 // (uns 8 mil ônibus) ficar com menos da metade do tamanho.
-var Campos = []string{"prefixo", "linha", "id_linha", "sentido", "destino", "lat", "lon", "horario", "acessivel"}
+var Campos = []string{"prefixo", "linha", "id_linha", "sentido", "destino", "lat", "lon", "horario", "acessivel", "parado_desde"}
 
 type veiculo struct {
-	prefixo   string
-	linha     string // letreiro, ex.: "8000-10"
-	idLinha   int    // código da linha na SPTrans; muda com o sentido
-	sentido   int
-	destino   string
-	lat, lon  float64
-	horario   int64 // segundos desde 1970 (UTC) da posição informada pelo ônibus
-	acessivel bool
+	prefixo     string
+	linha       string // letreiro, ex.: "8000-10"
+	idLinha     int    // código da linha na SPTrans; muda com o sentido
+	sentido     int
+	destino     string
+	lat, lon    float64
+	horario     int64 // segundos desde 1970 (UTC) da posição informada pelo ônibus
+	acessivel   bool
+	paradoDesde int64 // desde quando está parado no mesmo lugar; 0 se está rodando
 }
 
 func (v veiculo) lista() []any {
-	return []any{v.prefixo, v.linha, v.idLinha, v.sentido, v.destino, v.lat, v.lon, v.horario, v.acessivel}
+	return []any{v.prefixo, v.linha, v.idLinha, v.sentido, v.destino, v.lat, v.lon, v.horario, v.acessivel, v.paradoDesde}
 }
 
 type infoLinha struct {
@@ -55,6 +56,8 @@ type estado struct {
 	linhas     map[int]infoLinha
 	historico  historicoPosicoes // posições dos últimos minutos, para saber quem está rodando
 	observando time.Time         // desde quando há histórico (primeira coleta)
+	ancoras    ancoras           // onde cada ônibus parou e desde quando
+	parados    int               // quantos estão parados na cidade inteira
 	comboios   []comboio
 	todosGzip  []byte // resposta completa, já comprimida (a mais pedida)
 }
@@ -118,11 +121,15 @@ func (s *Servidor) Atualizar(pos *olhovivo.Posicoes, coletadoEm time.Time) {
 
 	e := &estado{coletadoEm: coletadoEm.UTC(), horaAPI: pos.Hora, veiculos: vs, linhas: linhas}
 	var anterior historicoPosicoes
+	var ancorasAntes ancoras
 	e.observando = e.coletadoEm
 	if a := s.atual.Load(); a != nil {
 		anterior = a.historico
+		ancorasAntes = a.ancoras
 		e.observando = a.observando
 	}
+	e.ancoras = acompanharParados(ancorasAntes, vs, e.coletadoEm)
+	e.parados = marcarParados(vs, e.ancoras)
 	e.historico = acompanharMovimento(anterior, vs)
 	e.comboios = acharComboios(vs, e.historico, e.coletadoEm)
 	gz, err := comprimir(e.resposta(vs))
@@ -139,6 +146,7 @@ type corpoPosicoes struct {
 	HoraAPI    string   `json:"hora_api"`
 	Total      int      `json:"total"`
 	Cidade     int      `json:"total_cidade"`
+	Parados    int      `json:"parados_cidade"` // dos da cidade, quantos estão parados
 	Campos     []string `json:"campos"`
 	Veiculos   [][]any  `json:"veiculos"`
 }
@@ -153,6 +161,7 @@ func (e *estado) resposta(vs []veiculo) []byte {
 		HoraAPI:    e.horaAPI,
 		Total:      len(vs),
 		Cidade:     len(e.veiculos),
+		Parados:    e.parados,
 		Campos:     Campos,
 		Veiculos:   lista,
 	})

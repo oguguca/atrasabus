@@ -63,8 +63,11 @@ go run ./cmd/servidor
 | `POST /api/rota/explicar` | texto da IA explicando uma opção (`{destino, opcao}`) |
 
 Cada ônibus vai como lista na ordem de `campos`
-(`prefixo, linha, id_linha, sentido, destino, lat, lon, horario, acessivel`),
-o que deixa a resposta menor que um objeto por ônibus.
+(`prefixo, linha, id_linha, sentido, destino, lat, lon, horario, acessivel, parado_desde`),
+o que deixa a resposta menor que um objeto por ônibus. `parado_desde` é o
+horário (segundos desde 1970) em que o ônibus parou, se ele não sai de um raio
+de 100 m há 10 min ou mais; senão, 0. `parados_cidade` conta esses ônibus na
+cidade inteira.
 
 Paradas ficam guardadas 12 h e previsões 20 s no servidor, e pedidos iguais
 ao mesmo tempo viram uma chamada só à SPTrans.
@@ -155,6 +158,14 @@ web/                    site estático (HTML, CSS, JS)
   (Server-Sent Events) manda um aviso a cada coleta nova e o site busca as
   posições na hora. Perguntando a cada 15 s, a posição podia chegar 15 s
   depois de pronta. Se o aviso cair, o site volta a perguntar a cada 15 s.
+- **Ônibus parado fica no mapa, mas em cinza e fora do "rodando".** Ônibus
+  no ponto final ou recolhido continua mandando GPS, então a SPTrans o
+  informa como se estivesse na linha. Quem não sai de um raio de 100 m há
+  10 min ou mais aparece em cinza, com "parado há pelo menos N min", e não
+  entra nas contagens de ônibus rodando. Ele está mesmo ali, então não some;
+  só não é tratado como um ônibus que vai passar. A conta é feita contra o
+  ponto onde ele parou, não contra a posição anterior: assim um ônibus
+  andando devagar no trânsito não vira "parado" aos poucos.
 - **Nada de "adivinhar" para onde o ônibus foi.** Entre uma posição e outra o
   ônibus fica parado no mapa: mover pelo trajeto seria mostrar um lugar onde
   ele talvez não esteja.
@@ -196,6 +207,7 @@ web/                    site estático (HTML, CSS, JS)
 | Calcular uma rota                        | 2 a 17 ms       |
 | Idade da posição quando a SPTrans entrega | mediana 23 s, 90% até 42 s |
 | Ônibus com posição nova a cada 10 s      | ~20%            |
+| Ônibus no mesmo lugar (100 m) há 10+ min, dia útil 16h | 14% (4,5% há mais de 1 h) |
 | Aviso de coleta nova chegando ao site    | 1 a 2 s depois do início da coleta |
 | Abrir o site até pedir os ônibus (cache cheio) | 0,4 s (antes 3,2 s) |
 
