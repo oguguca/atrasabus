@@ -53,3 +53,17 @@ func TestDecodificarJSONInvalido(t *testing.T) {
 		t.Fatal("esperava erro para JSON inválido")
 	}
 }
+
+// lt0 e lt1 são as pontas fixas da linha; o destino depende do sentido.
+// Medido nos dados reais: os ônibus da 875A-10 (lt0 PERDIZES, lt1 AEROPORTO)
+// no sentido 1 andam para o norte, rumo a Perdizes; no sentido 2, para o sul.
+func TestDestinoDependeDoSentido(t *testing.T) {
+	ida := Linha{Sentido: 1, TerminalPrincipal: "PERDIZES", TerminalSecundario: "AEROPORTO"}
+	volta := Linha{Sentido: 2, TerminalPrincipal: "PERDIZES", TerminalSecundario: "AEROPORTO"}
+	if ida.Destino() != "PERDIZES" || ida.Origem() != "AEROPORTO" {
+		t.Errorf("sentido 1: destino %q, origem %q", ida.Destino(), ida.Origem())
+	}
+	if volta.Destino() != "AEROPORTO" || volta.Origem() != "PERDIZES" {
+		t.Errorf("sentido 2: destino %q, origem %q", volta.Destino(), volta.Origem())
+	}
+}

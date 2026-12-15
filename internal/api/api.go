@@ -1,4 +1,5 @@
-// Package api serve a posição mais recente da frota para o site.
+// Package api serve para o site o que a SPTrans informa agora: a posição da
+// frota, as paradas, a previsão de chegada e os ônibus andando grudados.
 //
 // A cada coleta, Atualizar monta um estado novo e imutável e troca o ponteiro
 // de forma atômica. As requisições só leem esse estado: não há trava, e uma
@@ -8,6 +9,7 @@ package api
 import (
 	"bytes"
 	"compress/gzip"
+	"context"
 	"encoding/json"
 	"fmt"
 	"log/slog"
@@ -23,11 +25,12 @@ import (
 // Campos descreve a ordem dos valores em cada veículo da resposta. Cada
 // veículo vai como lista, e não como objeto, para a resposta da frota inteira
 // (uns 8 mil ônibus) ficar com menos da metade do tamanho.
-var Campos = []string{"prefixo", "linha", "sentido", "destino", "lat", "lon", "horario", "acessivel"}
+var Campos = []string{"prefixo", "linha", "id_linha", "sentido", "destino", "lat", "lon", "horario", "acessivel"}
 
 type veiculo struct {
 	prefixo   string
-	linha     string
+	linha     string // letreiro, ex.: "8000-10"
+	idLinha   int    // código da linha na SPTrans; muda com o sentido
 	sentido   int
 	destino   string
 	lat, lon  float64
@@ -36,39 +39,71 @@ type veiculo struct {
 }
 
 func (v veiculo) lista() []any {
-	return []any{v.prefixo, v.linha, v.sentido, v.destino, v.lat, v.lon, v.horario, v.acessivel}
+	return []any{v.prefixo, v.linha, v.idLinha, v.sentido, v.destino, v.lat, v.lon, v.horario, v.acessivel}
+}
+
+type infoLinha struct {
+	letreiro string
+	sentido  int
+	destino  string
 }
 
 type estado struct {
 	coletadoEm time.Time
 	horaAPI    string
 	veiculos   []veiculo
+	linhas     map[int]infoLinha
+	historico  historicoPosicoes // posições dos últimos minutos, para saber quem está rodando
+	observando time.Time         // desde quando há histórico (primeira coleta)
+	comboios   []comboio
 	todosGzip  []byte // resposta completa, já comprimida (a mais pedida)
+}
+
+// Fonte é o que a API precisa da SPTrans além das posições. O
+// *olhovivo.Cliente cumpre esta interface; os testes usam uma falsa.
+type Fonte interface {
+	ParadasPorLinha(ctx context.Context, codigoLinha int) ([]olhovivo.Parada, error)
+	PrevisaoParada(ctx context.Context, codigoParada int) (*olhovivo.Previsao, error)
 }
 
 // Servidor guarda o estado atual e atende as rotas /api.
 type Servidor struct {
 	atual       atomic.Pointer[estado]
 	idadeMaxima time.Duration // além disso, /api/saude responde 503
+	fonte       Fonte
+	paradas     *cache[int, []olhovivo.Parada]
+	previsoes   *cache[int, []byte]
 	log         *slog.Logger
 }
 
 // Novo cria um Servidor. idadeMaxima é quanto tempo sem coleta nova ainda é
 // considerado saudável (por exemplo, 3 intervalos de coleta).
-func Novo(idadeMaxima time.Duration, log *slog.Logger) *Servidor {
-	return &Servidor{idadeMaxima: idadeMaxima, log: log}
+func Novo(idadeMaxima time.Duration, fonte Fonte, log *slog.Logger) *Servidor {
+	return &Servidor{
+		idadeMaxima: idadeMaxima,
+		fonte:       fonte,
+		// As paradas de uma linha quase nunca mudam; a previsão muda a cada
+		// posição nova dos ônibus, que chega mais ou menos a cada 40 s.
+		paradas:   novoCache[int, []olhovivo.Parada](12*time.Hour, 2*time.Minute),
+		previsoes: novoCache[int, []byte](20*time.Second, 10*time.Second),
+		log:       log,
+	}
 }
 
 // Atualizar troca o estado pela coleta nova.
 func (s *Servidor) Atualizar(pos *olhovivo.Posicoes, coletadoEm time.Time) {
 	vs := make([]veiculo, 0, pos.TotalVeiculos())
+	linhas := make(map[int]infoLinha, len(pos.Linhas))
 	for _, l := range pos.Linhas {
+		destino := l.Destino()
+		linhas[l.Codigo] = infoLinha{letreiro: l.Letreiro, sentido: l.Sentido, destino: destino}
 		for _, v := range l.Veiculos {
 			vs = append(vs, veiculo{
 				prefixo:   string(v.Prefixo),
 				linha:     l.Letreiro,
+				idLinha:   l.Codigo,
 				sentido:   l.Sentido,
-				destino:   l.Destino,
+				destino:   destino,
 				lat:       v.Lat,
 				lon:       v.Lon,
 				horario:   v.Horario.Unix(),
@@ -77,7 +112,15 @@ func (s *Servidor) Atualizar(pos *olhovivo.Posicoes, coletadoEm time.Time) {
 		}
 	}
 
-	e := &estado{coletadoEm: coletadoEm.UTC(), horaAPI: pos.Hora, veiculos: vs}
+	e := &estado{coletadoEm: coletadoEm.UTC(), horaAPI: pos.Hora, veiculos: vs, linhas: linhas}
+	var anterior historicoPosicoes
+	e.observando = e.coletadoEm
+	if a := s.atual.Load(); a != nil {
+		anterior = a.historico
+		e.observando = a.observando
+	}
+	e.historico = acompanharMovimento(anterior, vs)
+	e.comboios = acharComboios(vs, e.historico, e.coletadoEm)
 	gz, err := comprimir(e.resposta(vs))
 	if err != nil {
 		s.log.Error("falha ao pré-comprimir resposta", "erro", err)
@@ -115,11 +158,14 @@ func (e *estado) resposta(vs []veiculo) []byte {
 func (s *Servidor) Rotas() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /api/posicoes", s.posicoes)
+	mux.HandleFunc("GET /api/comboios", s.rotaComboios)
+	mux.HandleFunc("GET /api/paradas", s.rotaParadas)
+	mux.HandleFunc("GET /api/previsao", s.rotaPrevisao)
 	mux.HandleFunc("GET /api/saude", s.saude)
 	return mux
 }
 
-// GET /api/posicoes[?bbox=oeste,sul,leste,norte]
+// GET /api/posicoes[?bbox=oeste,sul,leste,norte][&linha=id]
 func (s *Servidor) posicoes(w http.ResponseWriter, r *http.Request) {
 	e := s.atual.Load()
 	if e == nil {
@@ -132,7 +178,8 @@ func (s *Servidor) posicoes(w http.ResponseWriter, r *http.Request) {
 	aceitaGzip := strings.Contains(r.Header.Get("Accept-Encoding"), "gzip")
 
 	bboxTexto := r.URL.Query().Get("bbox")
-	if bboxTexto == "" {
+	linhaTexto := r.URL.Query().Get("linha")
+	if bboxTexto == "" && linhaTexto == "" {
 		if aceitaGzip && e.todosGzip != nil {
 			w.Header().Set("Content-Encoding", "gzip")
 			w.Write(e.todosGzip)
@@ -142,19 +189,35 @@ func (s *Servidor) posicoes(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	caixa, err := lerBBox(bboxTexto)
-	if err != nil {
-		http.Error(w, err.Error(), http.StatusBadRequest)
-		return
+	caixa := bbox{oeste: -180, sul: -90, leste: 180, norte: 90}
+	if bboxTexto != "" {
+		var err error
+		if caixa, err = lerBBox(bboxTexto); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+	}
+	idLinha := 0
+	if linhaTexto != "" {
+		var err error
+		if idLinha, err = strconv.Atoi(linhaTexto); err != nil || idLinha <= 0 {
+			http.Error(w, "linha deve ser o código numérico da linha (id_linha)", http.StatusBadRequest)
+			return
+		}
 	}
 	dentro := make([]veiculo, 0, 256)
 	for _, v := range e.veiculos {
-		if caixa.contem(v.lon, v.lat) {
+		if caixa.contem(v.lon, v.lat) && (idLinha == 0 || v.idLinha == idLinha) {
 			dentro = append(dentro, v)
 		}
 	}
-	corpo := e.resposta(dentro)
-	if aceitaGzip && len(corpo) > 1024 {
+	escreverJSON(w, r, e.resposta(dentro))
+}
+
+// escreverJSON manda o corpo, comprimido se o navegador aceitar e valer a pena.
+func escreverJSON(w http.ResponseWriter, r *http.Request, corpo []byte) {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	if strings.Contains(r.Header.Get("Accept-Encoding"), "gzip") && len(corpo) > 1024 {
 		if gz, err := comprimir(corpo); err == nil {
 			w.Header().Set("Content-Encoding", "gzip")
 			w.Write(gz)

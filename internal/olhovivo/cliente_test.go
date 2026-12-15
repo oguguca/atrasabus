@@ -43,6 +43,23 @@ func (a *apiFalsa) handler(t *testing.T) http.Handler {
 		}
 		w.Write([]byte(`{"hr":"10:00","l":[]}`))
 	})
+	mux.HandleFunc("GET /Parada/BuscarParadasPorLinha", func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Get("codigoLinha") != "609" {
+			w.Write([]byte(`[]`))
+			return
+		}
+		w.Write([]byte(`[{"cp":260016857,"np":"PEDRO TAQUES B/C","ed":"R CORONEL JOSE EUSEBIO","py":-23.551843,"px":-46.657399}]`))
+	})
+	mux.HandleFunc("GET /Previsao/Parada", func(w http.ResponseWriter, r *http.Request) {
+		c, err := r.Cookie("apiCredentials")
+		if err != nil || c.Value != "sessao-ok" || !a.sessaoValida.Load() {
+			http.Error(w, "Authorization has been denied for this request.", http.StatusUnauthorized)
+			return
+		}
+		w.Write([]byte(`{"hr":"22:39","p":{"cp":260015039,"np":"PAULISTA B/C","py":-23.5558,"px":-46.663,
+			"l":[{"c":"8705-10","cl":2072,"sl":1,"lt0":"ANHANGABAÚ","lt1":"SHOP. CONTINENTAL","qv":1,
+			"vs":[{"p":"81616","t":"22:41","a":true,"ta":"2026-12-15T01:39:10Z","py":-23.55,"px":-46.66}]}]}}`))
+	})
 	return mux
 }
 
@@ -148,5 +165,34 @@ func TestErroDeRedeNaoVazaToken(t *testing.T) {
 	}
 	if strings.Contains(err.Error(), tokenTeste) {
 		t.Errorf("mensagem de erro contém o token: %v", err)
+	}
+}
+
+func TestParadasPorLinha(t *testing.T) {
+	c, _ := novoTeste(t, tokenTeste)
+	ps, err := c.ParadasPorLinha(context.Background(), 609)
+	if err != nil {
+		t.Fatalf("ParadasPorLinha: %v", err)
+	}
+	if len(ps) != 1 || ps[0].Codigo != 260016857 || ps[0].Nome != "PEDRO TAQUES B/C" || ps[0].Lat != -23.551843 {
+		t.Errorf("paradas inesperadas: %+v", ps)
+	}
+}
+
+func TestPrevisaoParadaFazLoginSozinha(t *testing.T) {
+	c, api := novoTeste(t, tokenTeste)
+	p, err := c.PrevisaoParada(context.Background(), 260015039)
+	if err != nil {
+		t.Fatalf("PrevisaoParada: %v", err)
+	}
+	if api.logins.Load() != 1 {
+		t.Errorf("esperava 1 login, houve %d", api.logins.Load())
+	}
+	if p.Hora != "22:39" || p.Parada == nil || len(p.Parada.Linhas) != 1 {
+		t.Fatalf("previsão inesperada: %+v", p)
+	}
+	l := p.Parada.Linhas[0]
+	if l.Destino() != "ANHANGABAÚ" || l.Veiculos[0].Chegada != "22:41" || l.Veiculos[0].Prefixo != "81616" {
+		t.Errorf("linha inesperada: %+v", l)
 	}
 }

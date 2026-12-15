@@ -51,7 +51,7 @@ func run(log *slog.Logger) error {
 		return err
 	}
 
-	servidorAPI := api.Novo(3*cfg.Intervalo, log)
+	servidorAPI := api.Novo(3*cfg.Intervalo, cliente, log)
 
 	mux := http.NewServeMux()
 	mux.Handle("/api/", servidorAPI.Rotas())

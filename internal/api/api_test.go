@@ -18,11 +18,11 @@ func posicoesTeste() *olhovivo.Posicoes {
 	return &olhovivo.Posicoes{
 		Hora: "21:55",
 		Linhas: []olhovivo.Linha{
-			{Letreiro: "8319-10", Sentido: 2, Destino: "SESC POMPÉIA", Veiculos: []olhovivo.Veiculo{
+			{Letreiro: "8319-10", Codigo: 34807, Sentido: 2, TerminalPrincipal: "PQ. SÃO DOMINGOS", TerminalSecundario: "SESC POMPÉIA", Veiculos: []olhovivo.Veiculo{
 				{Prefixo: "82779", Acessivel: true, Horario: t0, Lat: -23.5495, Lon: -46.7419}, // Lapa
 				{Prefixo: "82780", Horario: t0, Lat: -23.5300, Lon: -46.6900},                  // Pompéia
 			}},
-			{Letreiro: "6450-10", Sentido: 1, Destino: "TERM. GRAJAÚ", Veiculos: []olhovivo.Veiculo{
+			{Letreiro: "6450-10", Codigo: 1250, Sentido: 1, TerminalPrincipal: "TERM. GRAJAÚ", TerminalSecundario: "TERM. BANDEIRA", Veiculos: []olhovivo.Veiculo{
 				{Prefixo: "61001", Horario: t0, Lat: -23.7800, Lon: -46.6900}, // Grajaú
 			}},
 		},
@@ -31,7 +31,7 @@ func posicoesTeste() *olhovivo.Posicoes {
 
 func novoServidor(t *testing.T) *Servidor {
 	t.Helper()
-	return Novo(90*time.Second, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	return Novo(90*time.Second, &fonteFalsa{}, slog.New(slog.NewTextHandler(io.Discard, nil)))
 }
 
 func pedir(t *testing.T, s *Servidor, alvo string, gzipOk bool) (*http.Response, []byte) {
@@ -87,10 +87,10 @@ func TestPosicoesTodasComGzip(t *testing.T) {
 		t.Fatalf("total %d, veículos %d; queria 3", c.Total, len(c.Veiculos))
 	}
 	v := c.Veiculos[0]
-	if v[0] != "82779" || v[1] != "8319-10" || v[3] != "SESC POMPÉIA" || v[7] != true {
+	if v[0] != "82779" || v[1] != "8319-10" || v[2] != float64(34807) || v[4] != "SESC POMPÉIA" || v[8] != true {
 		t.Errorf("primeiro veículo inesperado: %v", v)
 	}
-	if int64(v[6].(float64)) != time.Date(2026, 12, 15, 0, 54, 32, 0, time.UTC).Unix() {
+	if int64(v[7].(float64)) != time.Date(2026, 12, 15, 0, 54, 32, 0, time.UTC).Unix() {
 		t.Errorf("horário inesperado: %v", v[6])
 	}
 }
@@ -110,6 +110,23 @@ func TestPosicoesFiltraPorBBox(t *testing.T) {
 	}
 	if c.Cidade != 3 {
 		t.Errorf("total_cidade %d, queria 3", c.Cidade)
+	}
+}
+
+func TestPosicoesFiltraPorLinha(t *testing.T) {
+	s := novoServidor(t)
+	s.Atualizar(posicoesTeste(), time.Now())
+
+	_, b := pedir(t, s, "/api/posicoes?linha=1250", false)
+	var c corpoPosicoes
+	if err := json.Unmarshal(b, &c); err != nil {
+		t.Fatal(err)
+	}
+	if c.Total != 1 || c.Veiculos[0][4] != "TERM. GRAJAÚ" {
+		t.Errorf("linha 1250: %+v", c)
+	}
+	if resp, _ := pedir(t, s, "/api/posicoes?linha=abc", false); resp.StatusCode != http.StatusBadRequest {
+		t.Errorf("linha inválida: status %d, queria 400", resp.StatusCode)
 	}
 }
 

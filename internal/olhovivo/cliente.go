@@ -8,12 +8,14 @@ package olhovivo
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"net/http/cookiejar"
 	"net/url"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -26,6 +28,7 @@ const BaseURLPadrao = "http://api.olhovivo.sptrans.com.br/v2.1"
 const (
 	limiteCorpoLogin    = 1 << 10  // 1 KiB: a resposta é "true" ou "false"
 	limiteCorpoPosicoes = 64 << 20 // 64 MiB: a frota inteira cabe com folga
+	limiteCorpoConsulta = 4 << 20  // 4 MiB: paradas de uma linha, previsão de uma parada
 )
 
 // ErrTokenRecusado indica que a API respondeu "false" ao login: o token é
@@ -101,15 +104,48 @@ func (c *Cliente) Autenticar(ctx context.Context) error {
 // Posicoes devolve o JSON bruto de GET /Posicao (posição de toda a frota).
 // Se a sessão tiver expirado, refaz o login uma vez e tenta de novo.
 func (c *Cliente) Posicoes(ctx context.Context) ([]byte, error) {
-	corpo, err := c.get(ctx, "/Posicao", limiteCorpoPosicoes)
+	return c.getComRelogin(ctx, "/Posicao", limiteCorpoPosicoes)
+}
+
+// ParadasPorLinha devolve as paradas que a SPTrans informa para uma linha
+// (código cl, que já inclui o sentido). A API não devolve todas as paradas
+// da linha, só parte delas; a lista completa está no GTFS.
+func (c *Cliente) ParadasPorLinha(ctx context.Context, codigoLinha int) ([]Parada, error) {
+	rota := "/Parada/BuscarParadasPorLinha?codigoLinha=" + strconv.Itoa(codigoLinha)
+	corpo, err := c.getComRelogin(ctx, rota, limiteCorpoConsulta)
+	if err != nil {
+		return nil, err
+	}
+	var ps []Parada
+	if err := json.Unmarshal(corpo, &ps); err != nil {
+		return nil, fmt.Errorf("decodificando %s: %w", rota, err)
+	}
+	return ps, nil
+}
+
+// PrevisaoParada devolve a previsão de chegada da SPTrans para uma parada.
+func (c *Cliente) PrevisaoParada(ctx context.Context, codigoParada int) (*Previsao, error) {
+	rota := "/Previsao/Parada?codigoParada=" + strconv.Itoa(codigoParada)
+	corpo, err := c.getComRelogin(ctx, rota, limiteCorpoConsulta)
+	if err != nil {
+		return nil, err
+	}
+	var p Previsao
+	if err := json.Unmarshal(corpo, &p); err != nil {
+		return nil, fmt.Errorf("decodificando %s: %w", rota, err)
+	}
+	return &p, nil
+}
+
+func (c *Cliente) getComRelogin(ctx context.Context, rota string, limite int64) ([]byte, error) {
+	corpo, err := c.get(ctx, rota, limite)
 	if !errors.Is(err, errNaoAutorizado) {
 		return corpo, err
 	}
-
 	if err := c.Autenticar(ctx); err != nil {
 		return nil, fmt.Errorf("relogin após 401: %w", err)
 	}
-	return c.get(ctx, "/Posicao", limiteCorpoPosicoes)
+	return c.get(ctx, rota, limite)
 }
 
 func (c *Cliente) get(ctx context.Context, rota string, limite int64) ([]byte, error) {
