@@ -2,6 +2,7 @@ package api
 
 import (
 	"encoding/json"
+	"net/http"
 	"testing"
 	"time"
 
@@ -67,6 +68,28 @@ func TestOnibusParadoHaMuitoTempo(t *testing.T) {
 	s.Atualizar(umOnibus("22007", t0.Add(17*time.Minute), -23.45452, -46.58542), t0.Add(17*time.Minute))
 	if d := paradoDesde(t, s); d != 0 {
 		t.Fatalf("andou 300 m: parado_desde = %d, queria 0", d)
+	}
+}
+
+func TestAquecerComColetasDoDisco(t *testing.T) {
+	s := novoServidor(t)
+	t0 := time.Date(2026, 12, 15, 19, 50, 0, 0, time.UTC)
+	// 12 min de coletas antigas (do disco), a cada 30 s, ônibus no mesmo lugar.
+	for seg := 0; seg <= 12*60; seg += 30 {
+		instante := t0.Add(time.Duration(seg) * time.Second)
+		s.Aquecer(umOnibus("22007", instante, -23.45182, -46.58542), instante)
+	}
+	// Coleta do disco nunca vai para o mapa: só a ao vivo.
+	if resp, _ := pedir(t, s, "/api/posicoes", false); resp.StatusCode != http.StatusServiceUnavailable {
+		t.Fatalf("só com coletas do disco, /api/posicoes respondeu %d; queria 503", resp.StatusCode)
+	}
+
+	// Primeira coleta ao vivo depois de reiniciar: já sabe que está parado
+	// desde o início, sem esperar mais 10 min.
+	agora := t0.Add(13 * time.Minute)
+	s.Atualizar(umOnibus("22007", agora, -23.45182, -46.58542), agora)
+	if d := paradoDesde(t, s); d != t0.Unix() {
+		t.Fatalf("parado_desde = %d, queria %d (desde a primeira coleta do disco)", d, t0.Unix())
 	}
 }
 

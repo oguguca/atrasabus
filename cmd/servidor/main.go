@@ -87,12 +87,14 @@ func run(log *slog.Logger) error {
 		}
 	}()
 
+	arquivo := armazenamento.NovoArquivo(cfg.Dir)
 	go func() {
+		aquecer(servidorAPI, arquivo, log)
 		erros <- coleta.Rodar(ctx, coleta.Config{
 			Intervalo:     min(cfg.AoVivo, cfg.Intervalo),
 			GuardarACada:  cfg.Intervalo,
 			Cliente:       cliente,
-			Armazenamento: armazenamento.NovoArquivo(cfg.Dir),
+			Armazenamento: arquivo,
 			Log:           log,
 			AoColetar: func(s coleta.Snapshot) {
 				servidorAPI.Atualizar(s.Posicoes, s.Instante)
@@ -115,6 +117,25 @@ func run(log *slog.Logger) error {
 	}
 	log.Info("servidor encerrado")
 	return falha
+}
+
+// aquecer relê as coletas dos últimos 15 min do disco, para o servidor
+// reiniciado já saber quem está parado (precisa de 10 min) e quem anda
+// grudado (5 min). Elas não vão para o mapa: só alimentam o histórico.
+func aquecer(s *api.Servidor, a *armazenamento.Arquivo, log *slog.Logger) {
+	inicio := time.Now()
+	snaps, err := coleta.Recentes(a, inicio, 15*time.Minute, 2*time.Minute)
+	if err != nil {
+		log.Warn("não deu para ler o histórico do disco; começando do zero", "erro", err)
+		return
+	}
+	for _, sn := range snaps {
+		s.Aquecer(sn.Posicoes, sn.Instante)
+	}
+	if len(snaps) > 0 {
+		log.Info("histórico recuperado do disco", "coletas", len(snaps),
+			"desde", snaps[0].Instante.Local().Format("15:04:05"), "duracao", time.Since(inicio).Round(time.Millisecond))
+	}
 }
 
 // semCacheVelho manda o navegador conferir o site a cada visita. Sem isso ele

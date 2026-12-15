@@ -50,16 +50,17 @@ type infoLinha struct {
 }
 
 type estado struct {
-	coletadoEm time.Time
-	horaAPI    string
-	veiculos   []veiculo
-	linhas     map[int]infoLinha
-	historico  historicoPosicoes // posições dos últimos minutos, para saber quem está rodando
-	observando time.Time         // desde quando há histórico (primeira coleta)
-	ancoras    ancoras           // onde cada ônibus parou e desde quando
-	parados    int               // quantos estão parados na cidade inteira
-	comboios   []comboio
-	todosGzip  []byte // resposta completa, já comprimida (a mais pedida)
+	coletadoEm    time.Time
+	horaAPI       string
+	referenciaGPS int64 // "agora" da frota pelo relógio da SPTrans (ver referenciaGPS)
+	veiculos      []veiculo
+	linhas        map[int]infoLinha
+	historico     historicoPosicoes // posições dos últimos minutos, para saber quem está rodando
+	observando    time.Time         // desde quando há histórico (primeira coleta)
+	ancoras       ancoras           // onde cada ônibus parou e desde quando
+	parados       int               // quantos estão parados na cidade inteira
+	comboios      []comboio
+	todosGzip     []byte // resposta completa, já comprimida (a mais pedida)
 }
 
 // Fonte é o que a API precisa da SPTrans além das posições. O
@@ -72,7 +73,8 @@ type Fonte interface {
 // Servidor guarda o estado atual e atende as rotas /api.
 type Servidor struct {
 	atual       atomic.Pointer[estado]
-	idadeMaxima time.Duration // além disso, /api/saude responde 503
+	aquecido    atomic.Pointer[estado] // histórico lido do disco, nunca servido (ver Aquecer)
+	idadeMaxima time.Duration          // além disso, /api/saude responde 503
 	fonte       Fonte
 	paradas     *cache[int, []olhovivo.Parada]
 	previsoes   *cache[int, []byte]
@@ -97,8 +99,33 @@ func Novo(idadeMaxima time.Duration, fonte Fonte, log *slog.Logger) *Servidor {
 	return s
 }
 
-// Atualizar troca o estado pela coleta nova.
+// Atualizar troca o estado pela coleta nova, que passa a ser servida.
 func (s *Servidor) Atualizar(pos *olhovivo.Posicoes, coletadoEm time.Time) {
+	anterior := s.atual.Load()
+	if anterior == nil {
+		anterior = s.aquecido.Load() // primeira coleta: continua o histórico do disco
+	}
+	e := montar(pos, coletadoEm, anterior)
+	gz, err := comprimir(e.resposta(e.veiculos))
+	if err != nil {
+		s.log.Error("falha ao pré-comprimir resposta", "erro", err)
+	}
+	e.todosGzip = gz
+	s.atual.Store(e)
+	s.novaColeta.avisar() // depois do Store: quem acordar já lê a coleta nova
+}
+
+// Aquecer passa uma coleta antiga (lida do disco ao reiniciar) pelo
+// histórico, sem servi-la: o mapa só mostra coleta ao vivo. Serve para a
+// primeira coleta ao vivo já saber quem está parado há muito tempo e quem
+// anda grudado. Chame antes da primeira Atualizar, em ordem de horário.
+func (s *Servidor) Aquecer(pos *olhovivo.Posicoes, coletadoEm time.Time) {
+	s.aquecido.Store(montar(pos, coletadoEm, s.aquecido.Load()))
+}
+
+// montar monta o estado de uma coleta, continuando o histórico de anterior
+// (que pode ser nil).
+func montar(pos *olhovivo.Posicoes, coletadoEm time.Time, a *estado) *estado {
 	vs := make([]veiculo, 0, pos.TotalVeiculos())
 	linhas := make(map[int]infoLinha, len(pos.Linhas))
 	for _, l := range pos.Linhas {
@@ -119,36 +146,36 @@ func (s *Servidor) Atualizar(pos *olhovivo.Posicoes, coletadoEm time.Time) {
 		}
 	}
 
-	e := &estado{coletadoEm: coletadoEm.UTC(), horaAPI: pos.Hora, veiculos: vs, linhas: linhas}
-	var anterior historicoPosicoes
+	ref := referenciaGPS(vs)
+	vs = semGPSVelho(vs, ref)
+	e := &estado{coletadoEm: coletadoEm.UTC(), horaAPI: pos.Hora, referenciaGPS: ref, veiculos: vs, linhas: linhas}
+	var historicoAntes historicoPosicoes
 	var ancorasAntes ancoras
 	e.observando = e.coletadoEm
-	if a := s.atual.Load(); a != nil {
-		anterior = a.historico
+	if a != nil {
+		historicoAntes = a.historico
 		ancorasAntes = a.ancoras
 		e.observando = a.observando
 	}
 	e.ancoras = acompanharParados(ancorasAntes, vs, e.coletadoEm)
 	e.parados = marcarParados(vs, e.ancoras)
-	e.historico = acompanharMovimento(anterior, vs)
+	e.historico = acompanharMovimento(historicoAntes, vs)
 	e.comboios = acharComboios(vs, e.historico, e.coletadoEm)
-	gz, err := comprimir(e.resposta(vs))
-	if err != nil {
-		s.log.Error("falha ao pré-comprimir resposta", "erro", err)
-	}
-	e.todosGzip = gz
-	s.atual.Store(e)
-	s.novaColeta.avisar() // depois do Store: quem acordar já lê a coleta nova
+	return e
 }
 
 type corpoPosicoes struct {
-	ColetadoEm string   `json:"coletado_em"`
-	HoraAPI    string   `json:"hora_api"`
-	Total      int      `json:"total"`
-	Cidade     int      `json:"total_cidade"`
-	Parados    int      `json:"parados_cidade"` // dos da cidade, quantos estão parados
-	Campos     []string `json:"campos"`
-	Veiculos   [][]any  `json:"veiculos"`
+	ColetadoEm string `json:"coletado_em"`
+	HoraAPI    string `json:"hora_api"`
+	// Para o site medir a idade de cada posição sem confiar no relógio do
+	// celular: idade = (referencia_gps - horario) + (agora - coletado_em),
+	// com "agora" pelo cabeçalho Date desta resposta.
+	ReferenciaGPS int64    `json:"referencia_gps"`
+	Total         int      `json:"total"`
+	Cidade        int      `json:"total_cidade"`
+	Parados       int      `json:"parados_cidade"` // dos da cidade, quantos estão parados
+	Campos        []string `json:"campos"`
+	Veiculos      [][]any  `json:"veiculos"`
 }
 
 func (e *estado) resposta(vs []veiculo) []byte {
@@ -157,13 +184,14 @@ func (e *estado) resposta(vs []veiculo) []byte {
 		lista[i] = v.lista()
 	}
 	b, _ := json.Marshal(corpoPosicoes{
-		ColetadoEm: e.coletadoEm.Format(time.RFC3339),
-		HoraAPI:    e.horaAPI,
-		Total:      len(vs),
-		Cidade:     len(e.veiculos),
-		Parados:    e.parados,
-		Campos:     Campos,
-		Veiculos:   lista,
+		ColetadoEm:    e.coletadoEm.Format(time.RFC3339),
+		HoraAPI:       e.horaAPI,
+		ReferenciaGPS: e.referenciaGPS,
+		Total:         len(vs),
+		Cidade:        len(e.veiculos),
+		Parados:       e.parados,
+		Campos:        Campos,
+		Veiculos:      lista,
 	})
 	return b
 }
