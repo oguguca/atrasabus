@@ -5,7 +5,9 @@
 //
 //	SPTRANS_TOKEN      obrigatório: chave do aplicativo no portal da SPTrans
 //	COLETOR_INTERVALO  intervalo entre coletas (padrão 30s)
-//	COLETOR_DIR        pasta dos snapshots (padrão "dados")
+//	COLETOR_DIR        pasta dos snapshots (padrão: %LOCALAPPDATA%\atrasabus no
+//	                   Windows; fora do projeto, que costuma estar no OneDrive)
+//	COLETOR_DIAS       quantos dias de snapshots guardar (padrão 30; 0 = nunca apagar)
 //	OLHOVIVO_URL       endereço da API (padrão v2.1 oficial)
 package main
 
@@ -47,10 +49,13 @@ func run(log *slog.Logger) error {
 		return err
 	}
 
+	arquivo := armazenamento.NovoArquivo(cfg.Dir)
+	log.Info("snapshots em disco", "pasta", cfg.Dir, "guardando_dias", cfg.Dias)
+	go coleta.Faxina(ctx, arquivo, cfg.Dias, log)
 	return coleta.Rodar(ctx, coleta.Config{
 		Intervalo:     cfg.Intervalo,
 		Cliente:       cliente,
-		Armazenamento: armazenamento.NovoArquivo(cfg.Dir),
+		Armazenamento: arquivo,
 		Log:           log,
 	})
 }

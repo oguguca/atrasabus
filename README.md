@@ -113,7 +113,8 @@ go run ./cmd/coletor
 |---------------------|------------------|----------------------------------|
 | `SPTRANS_TOKEN`     | (obrigatória)    | chave do aplicativo na SPTrans   |
 | `COLETOR_INTERVALO` | `30s`            | intervalo entre coletas          |
-| `COLETOR_DIR`       | `dados`          | pasta dos snapshots              |
+| `COLETOR_DIR`       | `%LOCALAPPDATA%\atrasabus` | pasta dos snapshots (fora do projeto) |
+| `COLETOR_DIAS`      | `30`             | dias de snapshots guardados; os mais antigos são apagados (0 = nunca) |
 | `OLHOVIVO_URL`      | API v2.1 oficial | endereço da API                  |
 
 Testes (usam um servidor falso, não precisam de chave):
@@ -145,6 +146,13 @@ web/                    site estático (HTML, CSS, JS)
 - **Guardar o JSON bruto antes de qualquer processamento.** Se o modelo do
   banco mudar ou um bug de parsing aparecer, dá para reprocessar o histórico.
   A API só informa o "agora"; o que não foi guardado se perde.
+- **Snapshots fora da pasta do projeto e só os últimos 30 dias.** São ~490 MB
+  por dia. Dentro do projeto, que costuma ficar no OneDrive, eles iriam
+  todos para a nuvem e lotariam a cota grátis (5 GB) em ~10 dias. Por isso
+  ficam em `%LOCALAPPDATA%\atrasabus` (no Linux, `~/.cache/atrasabus`; num
+  servidor, defina `COLETOR_DIR`). A cada 6 h o coletor apaga os dias com
+  mais de `COLETOR_DIAS` dias (~15 GB no máximo com 30); só mexe em pastas
+  com nome de data dentro de `raw`.
 - **Escrita atômica (arquivo `.tmp` + rename).** Um processo morto no meio da
   escrita nunca deixa um snapshot corrompido.
 - **Token só por variável de ambiente.** Erros de rede têm o token removido da
@@ -246,7 +254,7 @@ web/                    site estático (HTML, CSS, JS)
 | Ônibus em circulação (dia útil, tarde)   | ~7.600          |
 | Linhas com ônibus rodando                | ~1.990          |
 | Snapshot bruto de `/Posicao`             | ~1 MB, 170 KB gz |
-| Disco por dia, coletando a cada 30 s     | ~490 MB         |
+| Disco por dia, coletando a cada 30 s     | ~490 MB (30 dias: ~15 GB) |
 | Intervalo típico entre posições de um ônibus | ~40 s       |
 | Posições num ponto que outro ônibus também usa (1 h) | 73%     |
 | GTFS da SPTrans (dez/2026)               | 22.256 paradas, 1.367 linhas (9 de metrô, 7 da CPTM) |

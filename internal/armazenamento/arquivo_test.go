@@ -6,6 +6,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -77,5 +78,42 @@ func TestSalvarGravaGzipNoCaminhoCerto(t *testing.T) {
 
 	if _, err := os.Stat(caminho + ".tmp"); !os.IsNotExist(err) {
 		t.Errorf("arquivo .tmp deveria ter sido removido")
+	}
+}
+
+func TestApagarAntesDe(t *testing.T) {
+	dir := t.TempDir()
+	raw := filepath.Join(dir, "raw")
+	for _, p := range []string{"2026-11-01", "2026-11-30", "2026-12-01", "2026-12-15", "anotacoes"} {
+		if err := os.MkdirAll(filepath.Join(raw, p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		os.WriteFile(filepath.Join(raw, p, "120000.json.gz"), []byte("x"), 0o644)
+	}
+	// Arquivo solto com nome de data: não é pasta de dia, não mexe.
+	os.WriteFile(filepath.Join(raw, "2026-10-01"), []byte("x"), 0o644)
+
+	a := NovoArquivo(dir)
+	apagados, err := a.ApagarAntesDe(time.Date(2026, 12, 1, 15, 0, 0, 0, time.UTC))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Join(apagados, " ") != "2026-11-01 2026-11-30" {
+		t.Errorf("apagados %q", apagados)
+	}
+	sobrou, _ := os.ReadDir(raw)
+	var nomes []string
+	for _, e := range sobrou {
+		nomes = append(nomes, e.Name())
+	}
+	if strings.Join(nomes, " ") != "2026-10-01 2026-12-01 2026-12-15 anotacoes" {
+		t.Errorf("sobrou %q", nomes)
+	}
+}
+
+func TestApagarAntesDeSemPasta(t *testing.T) {
+	a := NovoArquivo(filepath.Join(t.TempDir(), "nao-existe"))
+	if apagados, err := a.ApagarAntesDe(time.Now()); err != nil || len(apagados) != 0 {
+		t.Errorf("pasta inexistente: %q, %v", apagados, err)
 	}
 }

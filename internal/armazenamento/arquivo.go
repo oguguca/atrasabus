@@ -52,6 +52,35 @@ func (a *Arquivo) Salvar(instante time.Time, dados []byte) (string, error) {
 	return destino, nil
 }
 
+// ApagarAntesDe apaga as pastas de dia (raw/AAAA-MM-DD) anteriores ao dia
+// de limite (UTC) e devolve os dias apagados, em ordem. Só mexe em pastas
+// com nome de data dentro de raw: qualquer outra coisa fica.
+func (a *Arquivo) ApagarAntesDe(limite time.Time) ([]string, error) {
+	raw := filepath.Join(a.dir, "raw")
+	entradas, err := os.ReadDir(raw)
+	if os.IsNotExist(err) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	corte := limite.UTC().Format("2006-01-02")
+	var apagados []string
+	for _, e := range entradas { // ReadDir já vem em ordem de nome = de data
+		if !e.IsDir() {
+			continue
+		}
+		if _, err := time.Parse("2006-01-02", e.Name()); err != nil || e.Name() >= corte {
+			continue
+		}
+		if err := os.RemoveAll(filepath.Join(raw, e.Name())); err != nil {
+			return apagados, fmt.Errorf("apagando %s: %w", e.Name(), err)
+		}
+		apagados = append(apagados, e.Name())
+	}
+	return apagados, nil
+}
+
 // Gravado é um snapshot lido do disco.
 type Gravado struct {
 	Instante time.Time

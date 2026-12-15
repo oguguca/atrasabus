@@ -4,6 +4,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
+	"log/slog"
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -79,5 +83,31 @@ func TestPassageiro(t *testing.T) {
 		if got := Passageiro(c.err); got != c.quer {
 			t.Errorf("%s: Passageiro = %v, queria %v", c.nome, got, c.quer)
 		}
+	}
+}
+
+func TestFaxinaApagaSoDiasVelhos(t *testing.T) {
+	dir := t.TempDir()
+	velho := time.Now().UTC().AddDate(0, 0, -31).Format("2006-01-02")
+	recente := time.Now().UTC().AddDate(0, 0, -29).Format("2006-01-02")
+	for _, d := range []string{velho, recente} {
+		if err := os.MkdirAll(filepath.Join(dir, "raw", d), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel() // só a limpeza inicial
+	Faxina(ctx, armazenamento.NovoArquivo(dir), 30, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	if _, err := os.Stat(filepath.Join(dir, "raw", velho)); !os.IsNotExist(err) {
+		t.Errorf("dia de 31 dias atrás ficou")
+	}
+	if _, err := os.Stat(filepath.Join(dir, "raw", recente)); err != nil {
+		t.Errorf("dia de 29 dias atrás sumiu: %v", err)
+	}
+	// 0 dias: nunca apaga.
+	os.MkdirAll(filepath.Join(dir, "raw", velho), 0o755)
+	Faxina(ctx, armazenamento.NovoArquivo(dir), 0, nil)
+	if _, err := os.Stat(filepath.Join(dir, "raw", velho)); err != nil {
+		t.Errorf("com 0 dias apagou: %v", err)
 	}
 }

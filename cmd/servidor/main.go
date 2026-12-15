@@ -88,6 +88,8 @@ func run(log *slog.Logger) error {
 	}()
 
 	arquivo := armazenamento.NovoArquivo(cfg.Dir)
+	log.Info("snapshots em disco", "pasta", cfg.Dir, "guardando_dias", cfg.Dias)
+	go coleta.Faxina(ctx, arquivo, cfg.Dias, log)
 	go func() {
 		aquecer(servidorAPI, arquivo, log)
 		erros <- coleta.Rodar(ctx, coleta.Config{

@@ -6,6 +6,8 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
+	"strconv"
 	"time"
 
 	"github.com/oguguca/atrasabus/internal/olhovivo"
@@ -17,15 +19,19 @@ type Config struct {
 	Intervalo time.Duration // de quanto em quanto tempo guardar a frota em disco
 	AoVivo    time.Duration // de quanto em quanto tempo o servidor atualiza o mapa
 	Dir       string
+	Dias      int // dias de snapshots guardados; 0 = nunca apagar
 	BaseURL   string
 }
 
+// diasPadrao: ~490 MB por dia, então um mês ocupa ~15 GB.
+const diasPadrao = 30
+
 // Carregar lê SPTRANS_TOKEN (obrigatória), COLETOR_INTERVALO,
-// AO_VIVO_INTERVALO, COLETOR_DIR e OLHOVIVO_URL.
+// AO_VIVO_INTERVALO, COLETOR_DIR, COLETOR_DIAS e OLHOVIVO_URL.
 func Carregar() (Config, error) {
 	cfg := Config{
 		Token:   os.Getenv("SPTRANS_TOKEN"),
-		Dir:     ValorOuPadrao("COLETOR_DIR", "dados"),
+		Dir:     ValorOuPadrao("COLETOR_DIR", PastaPadrao()),
 		BaseURL: ValorOuPadrao("OLHOVIVO_URL", olhovivo.BaseURLPadrao),
 	}
 	if cfg.Token == "" {
@@ -40,7 +46,25 @@ func Carregar() (Config, error) {
 	if cfg.AoVivo, err = duracao("AO_VIVO_INTERVALO", 10*time.Second); err != nil {
 		return cfg, err
 	}
+	cfg.Dias = diasPadrao
+	if v := os.Getenv("COLETOR_DIAS"); v != "" {
+		if cfg.Dias, err = strconv.Atoi(v); err != nil || cfg.Dias < 0 {
+			return cfg, fmt.Errorf("COLETOR_DIAS inválido %q: use um número de dias (0 = nunca apagar)", v)
+		}
+	}
 	return cfg, nil
+}
+
+// PastaPadrao é onde os snapshots ficam se COLETOR_DIR não for dada: a pasta
+// de dados locais do usuário (no Windows, %LOCALAPPDATA%\atrasabus). Fora da
+// pasta do projeto, porque o projeto costuma ficar em pasta sincronizada
+// (OneDrive, Dropbox), e ~490 MB por dia lotariam a nuvem.
+func PastaPadrao() string {
+	base, err := os.UserCacheDir()
+	if err != nil {
+		return "dados"
+	}
+	return filepath.Join(base, "atrasabus")
 }
 
 func duracao(chave string, padrao time.Duration) (time.Duration, error) {
