@@ -179,6 +179,7 @@ func ligarViagem(s *api.Servidor, log *slog.Logger) {
 			return
 		}
 		s.DefinirPlanejador(rota.Novo(feed))
+		s.DefinirCorretor(lugares.NovoCorretor(feed.Nomes()))
 		log.Info("GTFS carregado", "paradas", len(feed.Paradas), "linhas", len(feed.Linhas),
 			"padroes", len(feed.Padroes), "duracao", time.Since(inicio).Round(time.Millisecond))
 	}()

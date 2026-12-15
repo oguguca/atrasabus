@@ -92,6 +92,22 @@ type Feed struct {
 	excecoes     map[string]map[string]bool // data AAAAMMDD -> serviço -> ativo?
 }
 
+// Nomes devolve os nomes de lugares que aparecem no GTFS: paradas, linhas e
+// destinos. Serve de dicionário para corrigir erros de digitação.
+func (f *Feed) Nomes() []string {
+	nomes := make([]string, 0, 2*len(f.Paradas)+len(f.Linhas)+len(f.Padroes))
+	for _, p := range f.Paradas {
+		nomes = append(nomes, p.Nome, p.Descricao)
+	}
+	for _, l := range f.Linhas {
+		nomes = append(nomes, l.Longo)
+	}
+	for _, p := range f.Padroes {
+		nomes = append(nomes, p.Destino)
+	}
+	return nomes
+}
+
 // IndiceParada devolve o índice da parada com esse stop_id.
 func (f *Feed) IndiceParada(id string) (int, bool) {
 	i, ok := f.indiceParada[id]

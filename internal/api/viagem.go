@@ -37,6 +37,7 @@ type viagem struct {
 	planejador atomic.Pointer[rota.Planejador]
 	situacao   atomic.Value // string
 	lugares    BuscadorLugares
+	corretor   atomic.Pointer[lugares.Corretor] // erros de digitação (depois do GTFS)
 	gerador    ia.Gerador
 	modelo     func() string
 
@@ -56,6 +57,9 @@ func (s *Servidor) DefinirSituacaoRotas(situacao string) { s.viagem.situacao.Sto
 
 // DefinirLugares liga a busca de endereços.
 func (s *Servidor) DefinirLugares(b BuscadorLugares) { s.viagem.lugares = b }
+
+// DefinirCorretor liga a correção de erros de digitação na busca.
+func (s *Servidor) DefinirCorretor(c *lugares.Corretor) { s.viagem.corretor.Store(c) }
 
 // DefinirIA liga a explicação das rotas. modelo informa o modelo em uso.
 func (s *Servidor) DefinirIA(g ia.Gerador, modelo func() string) {
@@ -116,7 +120,18 @@ func (s *Servidor) rotaLugares(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
 	defer cancel()
-	ls, err := s.viagem.lugares.Buscar(ctx, r.URL.Query().Get("q"))
+	q := r.URL.Query().Get("q")
+	ls, err := s.viagem.lugares.Buscar(ctx, q)
+	// Nada achado: talvez erro de digitação. Corrige e busca de novo,
+	// avisando o que foi buscado de verdade.
+	if err == nil && len(ls) == 0 {
+		if q2 := s.viagem.corretor.Load().Corrigir(q); q2 != q {
+			if ls2, err2 := s.viagem.lugares.Buscar(ctx, q2); err2 == nil && len(ls2) > 0 {
+				responderJSON(w, r, http.StatusOK, map[string]any{"lugares": ls2, "corrigido": q2})
+				return
+			}
+		}
+	}
 	switch {
 	case errors.Is(err, lugares.ErrTextoInvalido):
 		erroJSON(w, r, http.StatusBadRequest, "texto", "Escreva de 3 a 120 letras.")

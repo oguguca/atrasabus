@@ -215,6 +215,13 @@ web/                    site estático (HTML, CSS, JS)
   e vale a primeira resposta. Texto cortado nunca aparece.
 - **Busca de lugares com respeito ao Nominatim.** No máximo 1 pedido por
   segundo, resultados guardados por 24 h e busca limitada à Grande São Paulo.
+- **Erro de digitação corrigido aqui mesmo.** O Nominatim não acha
+  "Parque Ibiapuera". Quando a busca volta vazia, o servidor troca cada
+  palavra desconhecida pela mais parecida entre as ~13 mil palavras dos nomes
+  de paradas, linhas e destinos do GTFS (1 letra de diferença; 2 em palavras
+  de 8 letras ou mais; palavras de menos de 4 letras ficam como estão), busca
+  de novo e o site mostra "Mostrando resultados para …". Sem nada parecido,
+  não inventa: continua "não achamos".
 - **Resposta completa comprimida uma vez por coleta.** Cerca de 7.600 ônibus
   viram 640 KB de JSON, ou 135 KB em gzip, servidos em ~3 ms. Com `bbox` (o
   site pede só a área da tela) a região da Paulista dá ~5,6 KB.

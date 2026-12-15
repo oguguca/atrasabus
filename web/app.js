@@ -1038,8 +1038,10 @@
     caixaRotas.replaceChildren();
     limparRotaNoMapa();
     listaLugares.replaceChildren(el("li", { class: "vazio" }, "Procurando…"));
+    buscaCorrigida = null;
     try {
       const dados = await pedirAPI(`/api/lugares?q=${encodeURIComponent(q)}`);
+      buscaCorrigida = dados.corrigido || null;
       mostrarLugares(dados.lugares);
       if (dados.lugares.length === 1) escolherDestino(dados.lugares[0]);
     } catch (e) {
@@ -1049,6 +1051,9 @@
 
   const km = (m) => m < 1000 ? `${Math.round(m / 10) * 10} m` : `${(m / 1000).toLocaleString("pt-BR", { maximumFractionDigits: 1 })} km`;
 
+  // Texto que o servidor buscou no lugar do digitado (erro de digitação).
+  let buscaCorrigida = null;
+
   function mostrarLugares(lugares) {
     if (!lugares.length) {
       listaLugares.replaceChildren(el("li", { class: "vazio" },
@@ -1056,7 +1061,10 @@
       return;
     }
     const daqui = estado.voce ? estado.voce.coord : estado.centro;
-    listaLugares.replaceChildren(...lugares.map((l) => {
+    const correcao = buscaCorrigida
+      ? [el("li", { class: "vazio" }, "Mostrando resultados para ", el("strong", {}, buscaCorrigida), ".")]
+      : [];
+    listaLugares.replaceChildren(...correcao, ...lugares.map((l) => {
       const escolhido = ir.destino && ir.destino.lat === l.lat && ir.destino.lon === l.lon;
       return el("li", {},
         el("button", {

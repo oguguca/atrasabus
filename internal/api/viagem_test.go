@@ -24,6 +24,44 @@ func (lugaresFalsos) Buscar(_ context.Context, texto string) ([]lugares.Lugar, e
 	return []lugares.Lugar{{Nome: "Estação Três", Lat: -23.53, Lon: -46.60}}, nil
 }
 
+// lugaresSoCertos só acha o texto escrito certo, como o Nominatim.
+type lugaresSoCertos struct{ pedidos *[]string }
+
+func (b lugaresSoCertos) Buscar(_ context.Context, texto string) ([]lugares.Lugar, error) {
+	*b.pedidos = append(*b.pedidos, texto)
+	if texto == "Parque Ibirapuera" {
+		return []lugares.Lugar{{Nome: "Parque Ibirapuera", Lat: -23.587, Lon: -46.658}}, nil
+	}
+	return nil, nil
+}
+
+func TestLugaresCorrigeErroDeDigitacao(t *testing.T) {
+	s := novoServidor(t)
+	var pedidos []string
+	s.DefinirLugares(lugaresSoCertos{&pedidos})
+	s.DefinirCorretor(lugares.NovoCorretor([]string{"Av. Ibirapuera", "Parque Ibirapuera"}))
+	_, b := pedir(t, s, "/api/lugares?q=Parque+Ibiapuera", false)
+	var r struct {
+		Lugares   []lugares.Lugar `json:"lugares"`
+		Corrigido string          `json:"corrigido"`
+	}
+	if err := json.Unmarshal(b, &r); err != nil {
+		t.Fatal(err)
+	}
+	if len(r.Lugares) != 1 || r.Corrigido != "Parque Ibirapuera" {
+		t.Errorf("resposta %s", b)
+	}
+	if len(pedidos) != 2 {
+		t.Errorf("pedidos %q", pedidos)
+	}
+	// Escrito certo: uma busca só, sem "corrigido".
+	pedidos = nil
+	_, b = pedir(t, s, "/api/lugares?q=Parque+Ibirapuera", false)
+	if strings.Contains(string(b), "corrigido") || len(pedidos) != 1 {
+		t.Errorf("texto certo: %s, pedidos %q", b, pedidos)
+	}
+}
+
 type iaFalsa struct{ resposta string }
 
 func (f iaFalsa) Gerar(context.Context, string, string) (string, error) { return f.resposta, nil }
