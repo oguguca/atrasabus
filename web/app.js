@@ -38,6 +38,8 @@
     coletadoEm: null,
     totalCidade: 0,
     paradosCidade: 0,     // dos da cidade, quantos estão parados no mesmo lugar há 10+ min
+    referenciaGPS: 0,     // "agora" da frota pelo relógio da SPTrans, na coleta
+    velha: false,         // a última coleta é velha demais para mostrar
     inicioAnimacao: 0,
     daLinha: null,        // id da linha quando os veículos são só dela (tela da linha)
   };
@@ -88,7 +90,9 @@
     return pts;
   }
 
-  const hora = (d) => d.toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" });
+  // Sempre na hora de São Paulo, mesmo com o celular em outro fuso.
+  const hora = (d) => d.toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit", timeZone: "America/Sao_Paulo" });
+  const horaSeg = (d) => d.toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit", second: "2-digit", timeZone: "America/Sao_Paulo" });
   const numero = (n) => n.toLocaleString("pt-BR");
   const plural = (n, um, varios) => `${numero(n)} ${n === 1 ? um : varios}`;
 
@@ -114,8 +118,20 @@
     }, l.letreiro);
   }
 
+  // ---------- Relógio do servidor ----------
+  // A hora do celular pode estar errada. A idade da coleta e de cada posição
+  // é medida pelo relógio do servidor, que vem no cabeçalho Date de toda
+  // resposta (precisão de 1 s, que basta aqui).
+  let diferencaRelogio = 0; // ms: servidor menos este aparelho
+  const agoraServidor = () => Date.now() + diferencaRelogio;
+  function acertarRelogio(resp) {
+    const d = Date.parse(resp.headers.get("Date") || "");
+    if (!Number.isNaN(d)) diferencaRelogio = d + 500 - Date.now();
+  }
+
   async function pedirJSON(url) {
     const resp = await fetch(url, { cache: "no-store" });
+    acertarRelogio(resp);
     if (!resp.ok) throw new Error(`${url}: status ${resp.status}`);
     return resp.json();
   }
@@ -174,7 +190,16 @@
 
   const voar = (opcoes) => mapa.flyTo({ ...opcoes, duration: menosMovimento ? 0 : 1100 });
 
-  const OPACIDADE_ONIBUS = ["interpolate", ["linear"], ["get", "idade"], 90, 1, 240, 0.35];
+  // Coleta nova chega a cada ~10 s. Sem coleta nova há COLETA_ATRASADA_MS a
+  // tela avisa; há COLETA_VELHA_MS os ônibus saem do mapa. Cada ônibus sai
+  // do mapa quando a posição dele passa de GPS_VELHO_S (a mesma regra do
+  // servidor). Posição velha seria mostrar o ônibus onde ele não está.
+  const COLETA_ATRASADA_MS = 45000;
+  const COLETA_VELHA_MS = 90000;
+  const GPS_VELHO_S = 180;
+
+  // Quanto mais velha a posição, mais apagado o ônibus (normal: até ~45 s).
+  const OPACIDADE_ONIBUS = ["interpolate", ["linear"], ["get", "idade"], 60, 1, GPS_VELHO_S, 0.35];
 
   // Com uma rota no mapa, pontos e ônibus continuam lá (são reais), mas
   // apagados, para a rota ler primeiro.
@@ -318,14 +343,22 @@
     return [v.de[0] + (v.para[0] - v.de[0]) * s, v.de[1] + (v.para[1] - v.de[1]) * s];
   }
 
+  // Segundos desde a posição do ônibus. Duas diferenças, cada uma num relógio
+  // só: a da SPTrans (referência da frota menos o GPS do ônibus, na coleta) e
+  // a do servidor (agora menos a hora da coleta). O relógio do celular não entra.
+  function idadeDaPosicao(v) {
+    const desdeColeta = (agoraServidor() - frota.coletadoEm.getTime()) / 1000;
+    if (!frota.referenciaGPS) return agoraServidor() / 1000 - v.horario;
+    return frota.referenciaGPS - v.horario + desdeColeta;
+  }
+
   function desenharFrota() {
     const agora = performance.now();
-    const segundos = Date.now() / 1000;
     const feats = [];
     frota.veiculos.forEach((v, prefixo) => {
       feats.push(ponto(posicaoAnimada(v, agora), {
         prefixo,
-        idade: Math.round(segundos - v.horario),
+        idade: Math.round(idadeDaPosicao(v)),
         grudado: grudados.prefixos.has(prefixo),
         parado: Boolean(v.paradoDesde),
       }));
@@ -373,8 +406,10 @@
       frota.coletadoEm = new Date(dados.coletado_em);
       frota.totalCidade = dados.total_cidade;
       frota.paradosCidade = dados.parados_cidade || 0;
+      frota.referenciaGPS = dados.referencia_gps || 0;
       frota.inicioAnimacao = agora;
       frota.daLinha = daLinha;
+      vigiarFrota();
       desenharFrota();
       aoMudarFrota();
       if (primeiraVez && estado.situacaoParadas === "erro") buscarParadas();
@@ -388,7 +423,41 @@
     }
   }
 
+  // Tira do mapa o que ficou velho e avisa na tela. Roda a cada coleta e a
+  // cada 5 s, porque o aviso da coleta seguinte pode nunca chegar (SPTrans
+  // fora do ar): sem isso o mapa ficaria parado, parecendo atual. Devolve
+  // se algo mudou.
+  function vigiarFrota() {
+    const antes = frota.veiculos.size;
+    const eraVelha = frota.velha;
+    if (frota.online === true && frota.coletadoEm) {
+      frota.velha = agoraServidor() - frota.coletadoEm.getTime() > COLETA_VELHA_MS;
+      if (frota.velha) frota.veiculos = new Map();
+      else frota.veiculos.forEach((v, p) => { if (idadeDaPosicao(v) > GPS_VELHO_S) frota.veiculos.delete(p); });
+    }
+    mostrarAvisoAoVivo();
+    return frota.veiculos.size !== antes || frota.velha !== eraVelha;
+  }
+
+  const avisoAoVivo = document.getElementById("aviso-ao-vivo");
+  function mostrarAvisoAoVivo() {
+    let texto = "";
+    if (frota.online === false) {
+      texto = "Sem conexão com o servidor agora. Os ônibus voltam ao mapa assim que ela voltar.";
+    } else if (frota.coletadoEm) {
+      const idade = agoraServidor() - frota.coletadoEm.getTime();
+      if (idade > COLETA_VELHA_MS) {
+        texto = `A SPTrans não manda posições novas desde ${hora(frota.coletadoEm)}. Tiramos os ônibus do mapa para nenhum aparecer no lugar errado.`;
+      } else if (idade > COLETA_ATRASADA_MS) {
+        texto = `Posições atrasadas: as últimas da SPTrans são das ${horaSeg(frota.coletadoEm)}. Os ônibus podem já ter andado.`;
+      }
+    }
+    avisoAoVivo.textContent = texto;
+    avisoAoVivo.hidden = !texto;
+  }
+
   function aoMudarFrota() {
+    mostrarAvisoAoVivo();
     atualizarRodape();
     mostrarPertoAgora();
     mostrarCidade();
@@ -419,7 +488,7 @@
     }
     if (!frota.coletadoEm) return;
     rodape.textContent =
-      `Dados ao vivo da SPTrans: posições coletadas às ${hora(frota.coletadoEm)}; horários de chegada são a previsão da própria SPTrans. ` +
+      `Dados ao vivo da SPTrans: posições coletadas às ${horaSeg(frota.coletadoEm)}; horários de chegada são a previsão da própria SPTrans. ` +
       "Sua localização só vai para o nosso servidor para buscar os ônibus da área e calcular rotas, e não é guardada.";
   }
 
@@ -619,7 +688,7 @@
     await Promise.all(paradas.map(async (p) => {
       try {
         const dados = await pedirJSON(`/api/previsao?parada=${p.codigo}`);
-        estado.previsoes.set(p.codigo, { linhas: dados.linhas, recebidoEm: Date.now() });
+        estado.previsoes.set(p.codigo, { linhas: dados.linhas, recebidoEm: agoraServidor() });
       } catch (e) {
         estado.previsoes.set(p.codigo, { erro: true });
       }
@@ -631,7 +700,7 @@
 
   // Minutos que faltam agora, descontando o tempo desde que a previsão chegou.
   function restante(minutos, recebidoEm) {
-    return Math.max(0, minutos - Math.floor((Date.now() - recebidoEm) / 60000));
+    return Math.max(0, minutos - Math.floor((agoraServidor() - recebidoEm) / 60000));
   }
 
   const listaParadas = document.getElementById("paradas");
@@ -648,6 +717,8 @@
     const prev = estado.previsoes.get(p.codigo);
     if (!prev) return el("p", { class: "vazio" }, "Buscando a previsão da SPTrans…");
     if (prev.erro) return el("p", { class: "vazio" }, "A SPTrans não respondeu a previsão desta parada agora.");
+    // A previsão nova chega a cada 30 s; se parou de chegar, a velha não fica.
+    if (agoraServidor() - prev.recebidoEm > 120000) return el("p", { class: "vazio" }, "Previsão desatualizada. Buscando de novo na SPTrans…");
     if (!prev.linhas.length) return el("p", { class: "vazio" }, "A SPTrans não prevê nenhum ônibus aqui nos próximos minutos.");
 
     return el("ul", { class: "chegadas" }, prev.linhas.map((l) => {
@@ -734,8 +805,8 @@
 
   function mostrarPertoAgora() {
     const onde = estado.voce ? "de você" : "da Sé";
-    if (frota.online !== true) {
-      pertoReal.textContent = frota.online === false ? "Sem conexão com os dados da SPTrans agora." : "";
+    if (frota.online !== true || frota.velha) {
+      pertoReal.textContent = frota.online === false || frota.velha ? "Sem posição nova da SPTrans agora." : "";
       blocoLinhasPerto.hidden = true;
       return;
     }
@@ -817,7 +888,7 @@
       .filter(Boolean);
 
     let agora;
-    if (frota.online === false) agora = "Sem conexão com os dados da SPTrans agora.";
+    if (frota.online === false || frota.velha) agora = "Sem posição nova da SPTrans agora.";
     else if (frota.online === true && frota.daLinha === l.id) {
       agora = daLinha.length
         ? `${plural(daLinha.length, "ônibus rodando", "ônibus rodando")} agora neste sentido.`
@@ -864,7 +935,7 @@
   const listaGrudados = document.getElementById("comboios");
 
   function mostrarCidade() {
-    if (frota.online === false) frotaAgora.textContent = "Sem conexão com os dados da SPTrans agora.";
+    if (frota.online === false || frota.velha) frotaAgora.textContent = "Sem posição nova da SPTrans agora.";
     else if (frota.totalCidade) {
       const rodando = frota.totalCidade - frota.paradosCidade;
       frotaAgora.textContent = `${numero(rodando)} ônibus rodando agora, segundo a SPTrans.` +
@@ -921,6 +992,8 @@
     escolhida: 0,
     explicacoes: new Map(),    // índice -> "carregando" | { texto, modelo } | { erro }
     aoVivo: new Map(),         // índice -> { minutos, recebidoEm } (previsão SPTrans do 1º ônibus)
+    calculadaEm: null,         // Date (relógio do servidor) em que a rota foi calculada
+    embarquePassou: false,     // como estava na última vez que a rota foi desenhada
   };
   const formIr = document.getElementById("form-ir");
   const campoDestino = document.getElementById("campo-destino");
@@ -931,6 +1004,7 @@
   // Como pedirJSON, mas devolve a mensagem que a API manda no erro.
   async function pedirAPI(url, opcoes) {
     const resp = await fetch(url, { cache: "no-store", ...(opcoes || {}) });
+    acertarRelogio(resp);
     let dados = null;
     try { dados = await resp.json(); } catch (e) { /* corpo sem JSON */ }
     if (!resp.ok) {
@@ -1012,6 +1086,7 @@
       ir.escolhida = 0;
       ir.explicacoes = new Map();
       ir.aoVivo = new Map();
+      ir.calculadaEm = new Date(agoraServidor());
       mostrarRotas();
       if (ir.opcoes.length) {
         desenharRota(true);
@@ -1107,9 +1182,21 @@
       el("p", { class: "ia__nota" }, `Escrito por ${ex.modelo || "Gemini"} a partir da rota acima. Se algo não bater, vale a rota acima.`));
   }
 
+  // Hora de pegar a primeira condução da opção (null se é só a pé).
+  function embarqueDe(op) {
+    const t = op && op.trechos.find((x) => x.modo !== "a_pe");
+    return t ? new Date(t.saida) : null;
+  }
+  // 1 min de folga: o ônibus da tabela raramente sai no segundo exato.
+  function embarqueJaPassou(op) {
+    const embarque = embarqueDe(op);
+    return Boolean(embarque) && agoraServidor() > embarque.getTime() + 60000;
+  }
+
   function mostrarRotas() {
+    const calculada = hora(ir.calculadaEm || new Date(agoraServidor()));
     const filhos = [el("p", { class: "ir-origem" },
-      ir.saindoDe === "voce" ? `Saindo de onde você está, agora (${hora(new Date())}).` : `Sem sua localização: saindo da Sé, agora (${hora(new Date())}).`)];
+      ir.saindoDe === "voce" ? `Saindo de onde você estava às ${calculada}.` : `Sem sua localização: saindo da Sé às ${calculada}.`)];
     if (!ir.opcoes.length) {
       filhos.push(el("p", { class: "vazio" },
         "Pelos horários oficiais, não há como chegar lá saindo agora (as linhas daqui podem não estar rodando a esta hora)."));
@@ -1135,6 +1222,15 @@
     }
     const op = ir.opcoes[ir.escolhida];
     const primeira = op.trechos.findIndex((t) => t.modo === "onibus");
+    // Não refaz sozinha: a pessoa pode já estar dentro do ônibus, lendo
+    // onde descer. Só avisa e oferece refazer.
+    ir.embarquePassou = embarqueJaPassou(op);
+    if (ir.embarquePassou) {
+      filhos.push(el("div", { class: "ir-aviso" },
+        `Esta rota era para embarcar às ${hora(embarqueDe(op))}, e essa hora já passou. Se você ainda não embarcou, `,
+        el("button", { type: "button", class: "ir-refazer", onclick: () => escolherDestino(ir.destino) }, "refaça a rota agora"),
+        "."));
+    }
     filhos.push(
       el("p", { class: "ir-total" }, `Chega às ${horaISO(op.chegada)}`, el("span", {}, resumoOpcao(op))),
       el("ol", { class: "trechos" }, op.trechos.map((t, i) => detalheTrecho(t, i, primeira))),
@@ -1167,11 +1263,24 @@
     if (!t || !/^\d+$/.test(t.de.parada_id || "")) return;
     try {
       const dados = await pedirJSON(`/api/previsao?parada=${t.de.parada_id}`);
+      if (ir.opcoes[i] !== op) return;
       const l = dados.linhas.find((x) => x.letreiro === t.linha.codigo);
-      if (!l || ir.opcoes[i] !== op) return;
-      ir.aoVivo.set(i, { minutos: l.onibus[0].minutos, recebidoEm: Date.now() });
-      if (ir.escolhida === i) mostrarRotas();
-    } catch (e) { /* sem previsão ao vivo: fica só a tabela oficial */ }
+      if (l) ir.aoVivo.set(i, { minutos: l.onibus[0].minutos, recebidoEm: agoraServidor() });
+      else ir.aoVivo.delete(i); // a SPTrans não prevê mais essa linha aqui
+    } catch (e) {
+      if (ir.opcoes[i] !== op) return;
+      ir.aoVivo.delete(i); // sem resposta: previsão antiga não fica na tela
+    }
+    if (ir.escolhida === i && estado.modo === "ir") mostrarRotas();
+  }
+
+  // Com uma rota na tela: previsão ao vivo nova a cada 20 s e aviso quando a
+  // hora de embarcar passa.
+  function vigiarRota() {
+    if (estado.modo !== "ir" || !ir.opcoes.length) return;
+    const passou = embarqueJaPassou(ir.opcoes[ir.escolhida]);
+    if (passou !== ir.embarquePassou) mostrarRotas();
+    if (!passou) buscarAoVivo(ir.escolhida);
   }
 
   function limparRotaNoMapa() {
@@ -1252,6 +1361,8 @@
     });
   }
   aCada(15000, () => { if (!avisos || avisos.readyState !== EventSource.OPEN) buscarFrota(); });
+  aCada(5000, () => { if (vigiarFrota()) { desenharFrota(); aoMudarFrota(); } });
+  aCada(20000, vigiarRota);
   aCada(30000, buscarGrudados);
   aCada(30000, () => {
     if (estado.situacaoParadas !== "ok") buscarParadas();
@@ -1259,6 +1370,9 @@
   });
   document.addEventListener("visibilitychange", () => {
     if (document.hidden) return;
+    // Antes da resposta chegar, já tira o que ficou velho com a aba escondida.
+    if (vigiarFrota()) { desenharFrota(); aoMudarFrota(); }
+    vigiarRota();
     buscarFrota();
     buscarGrudados();
     if (estado.situacaoParadas === "ok") buscarPrevisoes();

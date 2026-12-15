@@ -97,6 +97,10 @@ button { font: inherit; color: inherit; }
 }
 .modo__botao[aria-pressed="true"] { background: var(--tinta); color: var(--papel); }
 
+/* Dado atrasado ou sem conexão: fica no topo fixo do painel, em qualquer aba. */
+.aviso-ao-vivo { margin: 0; padding: 0.5rem 0.75rem; border-left: 3px solid var(--ambar); background: #fdf3e4; font-size: var(--t-1); font-weight: 600; line-height: 1.35; }
+.aviso-ao-vivo[hidden] { display: none; }
+
 .vista { padding: 1.25rem 1.25rem 0.5rem; }
 
 .vista__titulo {
@@ -306,6 +310,7 @@ button { font: inherit; color: inherit; }
 
 .ir-aviso:empty { display: none; }
 .ir-aviso { margin: 0.75rem 0 0; padding: 0.5rem 0.75rem; border-left: 3px solid var(--ambar); background: var(--papel-2); font-size: var(--t-1); }
+.ir-refazer { padding: 0; border: 0; background: none; font: inherit; font-weight: 600; color: inherit; text-decoration: underline; text-underline-offset: 2px; cursor: pointer; }
 
 .ir-lugares { list-style: none; margin: 0.75rem 0 0; padding: 0; }
 .lugar {
