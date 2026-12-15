@@ -2,12 +2,42 @@ package armazenamento
 
 import (
 	"compress/gzip"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
 	"testing"
 	"time"
 )
+
+func TestLerEntre(t *testing.T) {
+	dir := t.TempDir()
+	a := NovoArquivo(dir)
+	// Passa da meia-noite UTC: os arquivos ficam em duas pastas.
+	t0 := time.Date(2026, 12, 15, 23, 58, 0, 0, time.UTC)
+	for _, s := range []int{0, 30, 60, 90, 120, 150} {
+		if _, err := a.Salvar(t0.Add(time.Duration(s)*time.Second), []byte(fmt.Sprintf(`{"s":%d}`, s))); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Um .tmp largado por um processo morto não conta.
+	os.WriteFile(filepath.Join(dir, "raw", "2026-12-16", "000045.json.gz.tmp"), []byte("lixo"), 0o644)
+
+	lidos, err := a.LerEntre(t0.Add(45*time.Second), t0.Add(120*time.Second))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var segundos []int
+	for _, l := range lidos {
+		segundos = append(segundos, int(l.Instante.Sub(t0).Seconds()))
+	}
+	if fmt.Sprint(segundos) != "[60 90 120]" {
+		t.Fatalf("leu os segundos %v, queria [60 90 120] em ordem", segundos)
+	}
+	if string(lidos[0].Dados) != `{"s":60}` {
+		t.Errorf("conteúdo %s", lidos[0].Dados)
+	}
+}
 
 func TestSalvarGravaGzipNoCaminhoCerto(t *testing.T) {
 	dir := t.TempDir()

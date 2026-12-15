@@ -9,8 +9,11 @@ package armazenamento
 import (
 	"compress/gzip"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
+	"sort"
+	"strings"
 	"time"
 )
 
@@ -47,6 +50,57 @@ func (a *Arquivo) Salvar(instante time.Time, dados []byte) (string, error) {
 		return "", fmt.Errorf("renomeando %s: %w", tmp, err)
 	}
 	return destino, nil
+}
+
+// Gravado é um snapshot lido do disco.
+type Gravado struct {
+	Instante time.Time
+	Dados    []byte
+}
+
+// LerEntre devolve, em ordem de horário, os snapshots gravados de desde até
+// ate (inclusive).
+func (a *Arquivo) LerEntre(desde, ate time.Time) ([]Gravado, error) {
+	desde, ate = desde.UTC(), ate.UTC()
+	var lidos []Gravado
+	for dia := desde.Truncate(24 * time.Hour); !dia.After(ate); dia = dia.Add(24 * time.Hour) {
+		pasta := filepath.Join(a.dir, "raw", dia.Format("2006-01-02"))
+		nomes, err := filepath.Glob(filepath.Join(pasta, "*.json.gz"))
+		if err != nil {
+			return nil, err
+		}
+		for _, caminho := range nomes {
+			hhmmss := strings.TrimSuffix(filepath.Base(caminho), ".json.gz")
+			instante, err := time.Parse("2006-01-02150405", dia.Format("2006-01-02")+hhmmss)
+			if err != nil || instante.Before(desde) || instante.After(ate) {
+				continue
+			}
+			dados, err := lerGzip(caminho)
+			if err != nil {
+				return nil, err
+			}
+			lidos = append(lidos, Gravado{Instante: instante, Dados: dados})
+		}
+	}
+	sort.Slice(lidos, func(i, j int) bool { return lidos[i].Instante.Before(lidos[j].Instante) })
+	return lidos, nil
+}
+
+func lerGzip(caminho string) ([]byte, error) {
+	f, err := os.Open(caminho)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	gz, err := gzip.NewReader(f)
+	if err != nil {
+		return nil, fmt.Errorf("lendo %s: %w", caminho, err)
+	}
+	dados, err := io.ReadAll(gz)
+	if err != nil {
+		return nil, fmt.Errorf("lendo %s: %w", caminho, err)
+	}
+	return dados, nil
 }
 
 func gravarGzip(caminho string, dados []byte) (err error) {

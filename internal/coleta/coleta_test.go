@@ -7,8 +7,39 @@ import (
 	"testing"
 	"time"
 
+	"github.com/oguguca/atrasabus/internal/armazenamento"
 	"github.com/oguguca/atrasabus/internal/olhovivo"
 )
+
+func TestRecentesSoTrechoContinuo(t *testing.T) {
+	arq := armazenamento.NovoArquivo(t.TempDir())
+	agora := time.Date(2026, 12, 15, 20, 0, 0, 0, time.UTC)
+	salvar := func(antes time.Duration) {
+		t.Helper()
+		if _, err := arq.Salvar(agora.Add(-antes), []byte(`{"hr":"16:59","l":[]}`)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Servidor desligado entre -13 min e -8 min: o que veio antes do buraco
+	// não serve (um ônibus parado lá podia ter saído e voltado).
+	salvar(14 * time.Minute)
+	salvar(13 * time.Minute)
+	for s := 8 * 60; s >= 30; s -= 30 {
+		salvar(time.Duration(s) * time.Second)
+	}
+	snaps, err := Recentes(arq, agora, 15*time.Minute, 2*time.Minute)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(snaps) != 16 || !snaps[0].Instante.Equal(agora.Add(-8*time.Minute)) || !snaps[15].Instante.Equal(agora.Add(-30*time.Second)) {
+		t.Fatalf("leu %d coletas (%v .. %v); queria as 16 de -8 min a -30 s", len(snaps), snaps[0].Instante, snaps[len(snaps)-1].Instante)
+	}
+
+	// A mais nova é de 5 min atrás: nada serve.
+	if snaps, _ := Recentes(arq, agora.Add(5*time.Minute), 15*time.Minute, 2*time.Minute); len(snaps) != 0 {
+		t.Fatalf("com a última coleta velha, leu %d; queria 0", len(snaps))
+	}
+}
 
 func TestHoraDeGuardar(t *testing.T) {
 	// Coleta a cada 10 s (com uns ms de atraso aqui e ali), guarda a cada 30 s.
