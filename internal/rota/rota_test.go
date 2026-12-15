@@ -154,3 +154,61 @@ func TestEnxugar(t *testing.T) {
 		}
 	}
 }
+
+// comLinhaLenta devolve o Exemplo com uma segunda linha de metrô (L3) de M1
+// a M3 passando por M4, que sai de M1 às 07:08 e chega em M3 em chegaM3.
+func comLinhaLenta(t *testing.T, chegaM3 string) *Planejador {
+	t.Helper()
+	ex := map[string]string{}
+	for k, v := range gtfs.Exemplo {
+		ex[k] = v
+	}
+	ex["stops.txt"] += "M4,Estação Quatro,,-23.5450,-46.6150\n"
+	ex["routes.txt"] += "L3,1,L3,Vermelha,1,EE372F,FFFFFF\n"
+	ex["trips.txt"] += "L3,U,L3-a,Estação Três,0,\n"
+	ex["stop_times.txt"] += "L3-a,07:08:00,07:08:00,M1,1\nL3-a,07:14:00,07:14:00,M4,2\nL3-a," + chegaM3 + "," + chegaM3 + ",M3,3\n"
+	f, err := gtfs.DeTextos(ex)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return Novo(f)
+}
+
+func linhasDa(op Opcao) string {
+	var s []string
+	for _, tr := range op.Trechos {
+		if tr.Linha != nil {
+			s = append(s, tr.Linha.Codigo)
+		}
+	}
+	return fmt.Sprint(s)
+}
+
+func TestAlternativaComOutraLinha(t *testing.T) {
+	// L1 chega 07:10; a L3, mais lenta, chega 07:20. Quem prefere a L3
+	// precisa vê-la como opção, mesmo sem ser a mais rápida.
+	ops, err := comLinhaLenta(t, "07:20:00").Planejar(pontoA, pontoM3, quando(16, 6, 45))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(ops) != 2 || linhasDa(ops[0]) != "[8000-10 L1]" || linhasDa(ops[1]) != "[8000-10 L3]" {
+		for _, op := range ops {
+			t.Logf("%v chega %v", linhasDa(op), op.Chegada.Format("15:04"))
+		}
+		t.Fatalf("queria a rota pela L1 e a alternativa pela L3")
+	}
+	if !ops[1].Chegada.Equal(quando(16, 7, 20)) {
+		t.Errorf("alternativa chega %v, queria 07:20", ops[1].Chegada)
+	}
+}
+
+func TestAlternativaLentaDemaisNaoAparece(t *testing.T) {
+	// 25 min de viagem: alternativa só até 1,5 × 25 + 10 = 47 min (07:32).
+	ops, err := comLinhaLenta(t, "07:40:00").Planejar(pontoA, pontoM3, quando(16, 6, 45))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(ops) != 1 {
+		t.Errorf("queria só a rota pela L1, veio %d opções", len(ops))
+	}
+}

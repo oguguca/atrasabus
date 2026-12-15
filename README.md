@@ -215,6 +215,12 @@ web/                    site estático (HTML, CSS, JS)
   conferido pelos dois terminais que a SPTrans informa para a linha (o
   destino do GTFS bate com eles em 90% das linhas); quando não bate (linha
   circular, nome diferente), aparece a linha toda, sem chutar o sentido.
+- **Além da rota mais rápida, o caminho de sempre.** O RAPTOR só devolve a
+  mais rápida para cada número de conduções, então "Linha 1 até a Sé e
+  Linha 3" sumia quando "Linha 1 até a Luz e Linha 11" chegava antes. Agora
+  o planejador calcula de novo tirando cada linha da rota mais rápida (uma
+  por vez, até 4) e mostra até 2 caminhos com outras linhas, sem mais
+  conduções e sem passar de 1,5 vez o tempo da mais rápida + 10 min.
 - **IA com reserva e sem texto pela metade.** O servidor pede pouco
   raciocínio ao Gemini (o padrão gastava o limite de tokens e cortava o
   texto no meio). Se o modelo mais novo estiver sobrecarregado, tenta o
@@ -245,7 +251,7 @@ web/                    site estático (HTML, CSS, JS)
 | Posições num ponto que outro ônibus também usa (1 h) | 73%     |
 | GTFS da SPTrans (dez/2026)               | 22.256 paradas, 1.367 linhas (9 de metrô, 7 da CPTM) |
 | Carregar o GTFS ao ligar o servidor      | 2,4 s, ~163 MB de memória |
-| Calcular uma rota                        | 2 a 17 ms       |
+| Calcular uma rota                        | 2 a 17 ms (com alternativas, 30 a 300 ms) |
 | Idade da posição quando a SPTrans entrega | mediana 23 s, 90% até 42 s |
 | Ônibus com posição nova a cada 10 s      | ~20%            |
 | Ônibus no mesmo lugar (100 m) há 10+ min, dia útil 16h | 14% (4,5% há mais de 1 h) |

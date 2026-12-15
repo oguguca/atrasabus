@@ -12,6 +12,7 @@ import (
 	"errors"
 	"math"
 	"sort"
+	"strings"
 	"sync"
 	"time"
 	_ "time/tzdata" // fuso de São Paulo mesmo em Windows sem base de fusos
@@ -30,6 +31,8 @@ const (
 	esperaMaxima    = 90 * 60
 	caminhadaDireta = 2500   // m: até aqui, oferece ir só a pé
 	ganhoMinimo     = 5 * 60 // s: uma condução a mais só se chegar isso antes
+	maxAlternativas = 2      // caminhos com outras linhas, além dos mais rápidos
+	maxProibidas    = 4      // linhas da rota mais rápida tiradas, uma por vez
 	tamanhoCelula   = 0.005
 	infinito        = int32(math.MaxInt32)
 )
@@ -179,8 +182,96 @@ const (
 	porBaldeacao
 )
 
-// Planejar calcula as opções para sair agora (momento) de origem a destino.
+// Planejar calcula as opções para sair agora (momento) de origem a destino:
+// as mais rápidas para cada número de conduções e, além delas, caminhos por
+// outras linhas que chegam pouco depois. Quem conhece a cidade às vezes
+// prefere o caminho de sempre (o metrô direto em vez de trocar para o trem),
+// e só a mais rápida escondia essa opção.
 func (p *Planejador) Planejar(origem, destino Coordenada, momento time.Time) ([]Opcao, error) {
+	opcoes, err := p.calcular(origem, destino, momento, nil)
+	if err != nil || len(opcoes) == 0 {
+		return opcoes, err
+	}
+	return p.comAlternativas(origem, destino, momento, opcoes), nil
+}
+
+// comAlternativas calcula de novo sem cada linha da rota mais rápida (uma
+// por vez) e acrescenta até maxAlternativas caminhos novos que:
+//   - usam outra combinação de linhas;
+//   - não têm mais conduções que as opções que já existem;
+//   - não demoram mais que 1,5 vez a mais rápida + 10 min (a mesma regra de
+//     enxugar).
+func (p *Planejador) comAlternativas(origem, destino Coordenada, momento time.Time, opcoes []Opcao) []Opcao {
+	vistas := make(map[string]bool)
+	maisConducoes := 0
+	for _, op := range opcoes {
+		vistas[linhasUsadas(op)] = true
+		maisConducoes = max(maisConducoes, op.Conducoes)
+	}
+	// A mais rápida de verdade (ir a pé não conta: não tem linha para tirar).
+	var rapida *Opcao
+	for i := range opcoes {
+		if opcoes[i].Conducoes > 0 && (rapida == nil || opcoes[i].Chegada.Before(rapida.Chegada)) {
+			rapida = &opcoes[i]
+		}
+	}
+	if rapida == nil {
+		return opcoes
+	}
+	maxMinutos := rapida.Minutos*3/2 + 10
+
+	var proibir []string
+	for _, t := range rapida.Trechos {
+		if t.Linha != nil && len(proibir) < maxProibidas {
+			proibir = append(proibir, t.Linha.Codigo)
+		}
+	}
+	var alternativas []Opcao
+	for _, codigo := range proibir {
+		outras, err := p.calcular(origem, destino, momento, map[string]bool{codigo: true})
+		if err != nil {
+			continue
+		}
+		for _, op := range outras {
+			chave := linhasUsadas(op)
+			if op.Conducoes == 0 || op.Conducoes > maisConducoes || op.Minutos > maxMinutos || vistas[chave] {
+				continue
+			}
+			vistas[chave] = true
+			alternativas = append(alternativas, op)
+		}
+	}
+	sort.SliceStable(alternativas, func(i, j int) bool { return alternativas[i].Chegada.Before(alternativas[j].Chegada) })
+	if len(alternativas) > maxAlternativas {
+		alternativas = alternativas[:maxAlternativas]
+	}
+	opcoes = append(opcoes, alternativas...)
+	sort.SliceStable(opcoes, func(i, j int) bool { return opcoes[i].Chegada.Before(opcoes[j].Chegada) })
+	return opcoes
+}
+
+// linhasUsadas identifica uma opção pela sequência de linhas ("8000-10>L1").
+func linhasUsadas(op Opcao) string {
+	var b strings.Builder
+	for _, t := range op.Trechos {
+		if t.Linha != nil {
+			b.WriteString(t.Linha.Codigo)
+			b.WriteByte('>')
+		}
+	}
+	return b.String()
+}
+
+// codigoLinha é o código mostrado para a linha: o nome curto ou o ID.
+func codigoLinha(l gtfs.Linha) string {
+	if l.Curto != "" {
+		return l.Curto
+	}
+	return l.ID
+}
+
+// calcular roda o RAPTOR. As linhas em proibidas (pelo código) não são usadas.
+func (p *Planejador) calcular(origem, destino Coordenada, momento time.Time, proibidas map[string]bool) ([]Opcao, error) {
 	momento = momento.In(fusoSP)
 	dia := time.Date(momento.Year(), momento.Month(), momento.Day(), 0, 0, 0, 0, fusoSP)
 	t0 := int32(momento.Sub(dia).Seconds())
@@ -257,6 +348,9 @@ func (p *Planejador) Planejar(origem, destino Coordenada, momento time.Time) ([]
 		fila := make(map[int]int)
 		for par := range marcadas {
 			for _, np := range p.padroesEm[par] {
+				if proibidas != nil && proibidas[codigoLinha(p.feed.Linhas[p.feed.Padroes[np.padrao].Linha])] {
+					continue
+				}
 				if i, ok := fila[np.padrao]; !ok || np.indice < i {
 					fila[np.padrao] = np.indice
 				}

@@ -99,10 +99,7 @@ func (p *Planejador) montar(k, ultima int, fim int32, chegada [][]int32, rotulos
 			pad := &p.feed.Padroes[r.padrao]
 			l := p.feed.Linhas[pad.Linha]
 			emb, des := int(r.embarque), int(r.desembarq)
-			codigo := l.Curto
-			if codigo == "" {
-				codigo = l.ID
-			}
+			codigo := codigoLinha(l)
 			trechos = append(trechos, Trecho{
 				Modo: l.Modo(), De: p.local(pad.Paradas[emb]), Para: p.local(pad.Paradas[des]),
 				Saida: hora(r.inicio + pad.Partida[emb]), Chegada: hora(r.inicio + pad.Chegada[des]),
