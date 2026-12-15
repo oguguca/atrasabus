@@ -67,7 +67,9 @@ Cada ônibus vai como lista na ordem de `campos`
 o que deixa a resposta menor que um objeto por ônibus. `parado_desde` é o
 horário (segundos desde 1970) em que o ônibus parou, se ele não sai de um raio
 de 100 m há 10 min ou mais; senão, 0. `parados_cidade` conta esses ônibus na
-cidade inteira.
+cidade inteira. `referencia_gps` é o "agora" da coleta medido pelo próprio GPS
+(90% dos ônibus têm horário até ele); ônibus com GPS mais de 3 min mais velho
+que isso não vão na resposta.
 
 Paradas ficam guardadas 12 h e previsões 20 s no servidor, e pedidos iguais
 ao mesmo tempo viram uma chamada só à SPTrans.
@@ -132,7 +134,7 @@ internal/rota/          planejador de rotas (RAPTOR) sobre o GTFS
 internal/lugares/       busca de lugares no Nominatim (OpenStreetMap)
 internal/ia/            cliente do Gemini e conferência do texto da IA
 internal/olhovivo/      cliente HTTP da API e tipos do JSON
-internal/armazenamento/ gravação atômica dos snapshots brutos
+internal/armazenamento/ gravação atômica e leitura dos snapshots brutos
 internal/retry/         retentativa com backoff exponencial
 web/                    site estático (HTML, CSS, JS)
 ```
@@ -169,6 +171,26 @@ web/                    site estático (HTML, CSS, JS)
 - **Nada de "adivinhar" para onde o ônibus foi.** Entre uma posição e outra o
   ônibus fica parado no mapa: mover pelo trajeto seria mostrar um lugar onde
   ele talvez não esteja.
+- **Posição velha sai do mapa.** A SPTrans continua mandando a última posição
+  de ônibus cujo GPS parou, às vezes de horas atrás. O servidor compara cada
+  ônibus com o GPS da própria coleta (não com o relógio do servidor, que pode
+  estar errado) e tira quem está mais de 3 min atrás. No site, o ônibus vai
+  ficando mais claro a partir de 1 min sem posição nova e some aos 3 min.
+- **O site desconfia do próprio dado.** A idade de cada posição é contada com
+  o relógio do servidor, não o do celular. Se a última coleta tem mais de
+  45 s, aparece um aviso no topo; com mais de 90 s, todos os ônibus saem do
+  mapa e as listas dizem que não há posição nova. Se o servidor cai, o aviso
+  diz isso. Quando a SPTrans volta, os ônibus voltam sozinhos.
+- **Ao reiniciar, o servidor relê os últimos 15 min do disco.** Sem isso, todo
+  ônibus parado no terminal pareceria rodando por 10 min depois de cada
+  reinício. Só entra o trecho contínuo mais recente (sem buracos de mais de
+  2 min) e nada disso é servido como posição atual: o mapa só aparece com a
+  primeira coleta ao vivo. Por isso "parado há pelo menos N min" vai no máximo
+  a 15 min logo depois de um reinício.
+- **Rota não envelhece calada.** A rota mostra a hora em que foi calculada. Se
+  o horário de embarque já passou, aparece um aviso com o botão "refaça a
+  rota agora". A previsão ao vivo do primeiro ônibus é buscada de novo a cada
+  20 s e some se a SPTrans parar de informar a linha.
 - **Coleta e API no mesmo processo, por enquanto.** Sem banco nem Redis ainda,
   a última coleta fica em memória e a API lê dela direto. Quando o banco
   existir, os dois se separam.
@@ -210,6 +232,8 @@ web/                    site estático (HTML, CSS, JS)
 | Ônibus no mesmo lugar (100 m) há 10+ min, dia útil 16h | 14% (4,5% há mais de 1 h) |
 | Aviso de coleta nova chegando ao site    | 1 a 2 s depois do início da coleta |
 | Abrir o site até pedir os ônibus (cache cheio) | 0,4 s (antes 3,2 s) |
+| Ônibus com GPS mais de 5 min atrás na resposta da SPTrans | ~14 (o pior, 3 h) |
+| Reler 15 min do disco ao reiniciar       | 29 snapshots em 0,85 s |
 
 `lt0` e `lt1` de `/Posicao` não trocam com o sentido: `lt0` é sempre o terminal
 principal e `lt1` o secundário. Olhando para que lado os ônibus andam, o
