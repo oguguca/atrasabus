@@ -21,6 +21,7 @@
       <p class="marca">Observatório do Ônibus SP</p>
       <div class="modo" role="group" aria-label="O que ver">
         <button type="button" class="modo__botao" id="modo-perto" aria-pressed="true">Perto de você</button>
+        <button type="button" class="modo__botao" id="modo-ir" aria-pressed="false">Para onde vamos</button>
         <button type="button" class="modo__botao" id="modo-cidade" aria-pressed="false">A cidade</button>
       </div>
     </header>
@@ -35,6 +36,21 @@
         <h2 id="t-linhas-perto">Rodando perto agora</h2>
         <ul id="linhas-perto" class="linhas-perto"></ul>
       </section>
+    </section>
+
+    <section id="vista-ir" class="vista" aria-labelledby="titulo-ir" hidden>
+      <h1 id="titulo-ir" class="vista__titulo">Para onde vamos?</h1>
+      <form id="form-ir" class="busca" role="search">
+        <label for="campo-destino" class="busca__rotulo">Lugar ou endereço</label>
+        <div class="busca__linha">
+          <input id="campo-destino" type="search" autocomplete="off" enterkeyhint="search"
+            placeholder="Ex.: Parque Ibirapuera, Rua Augusta 500" minlength="3" maxlength="120" required>
+          <button type="submit" class="busca__botao">Buscar</button>
+        </div>
+      </form>
+      <p id="ir-aviso" class="ir-aviso" aria-live="polite"></p>
+      <ul id="ir-lugares" class="ir-lugares"></ul>
+      <div id="ir-rotas" class="ir-rotas"></div>
     </section>
 
     <section id="vista-linha" class="vista" aria-labelledby="titulo-linha" hidden>

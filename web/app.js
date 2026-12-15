@@ -182,6 +182,30 @@
       filter: ["==", ["get", "tipo"], "precisao"],
       paint: { "fill-color": "#2563eb", "fill-opacity": 0.12 },
     });
+    mapa.addSource("rota", { type: "geojson", data: colecao([]) });
+    mapa.addLayer({
+      id: "rota-a-pe", type: "line", source: "rota",
+      filter: ["==", ["get", "modo"], "a_pe"],
+      layout: { "line-cap": "round", "line-join": "round" },
+      paint: { "line-color": "#56626b", "line-width": 3.5, "line-dasharray": [0.1, 2] },
+    });
+    mapa.addLayer({
+      id: "rota-borda", type: "line", source: "rota",
+      filter: ["all", ["==", ["geometry-type"], "LineString"], ["!=", ["get", "modo"], "a_pe"]],
+      layout: { "line-cap": "round", "line-join": "round" },
+      paint: { "line-color": "#ffffff", "line-width": 9 },
+    });
+    mapa.addLayer({
+      id: "rota-conducao", type: "line", source: "rota",
+      filter: ["all", ["==", ["geometry-type"], "LineString"], ["!=", ["get", "modo"], "a_pe"]],
+      layout: { "line-cap": "round", "line-join": "round" },
+      paint: { "line-color": ["get", "cor"], "line-width": 5 },
+    });
+    mapa.addLayer({
+      id: "rota-destino", type: "circle", source: "rota",
+      filter: ["==", ["geometry-type"], "Point"],
+      paint: { "circle-radius": 8, "circle-color": "#ffffff", "circle-stroke-color": TINTA, "circle-stroke-width": 4 },
+    });
     mapa.addLayer({
       id: "paradas", type: "circle", source: "paradas",
       paint: {
@@ -373,7 +397,7 @@
     if (!frota.coletadoEm) return;
     rodape.textContent =
       `Dados ao vivo da SPTrans: posições coletadas às ${hora(frota.coletadoEm)}; horários de chegada são a previsão da própria SPTrans. ` +
-      "Sua localização fica no seu aparelho: só a área do mapa vai para o nosso servidor, para buscar os ônibus e as paradas dali.";
+      "Sua localização só vai para o nosso servidor para buscar os ônibus da área e calcular rotas, e não é guardada.";
   }
 
   let esperaMovimento = null;
@@ -848,15 +872,279 @@
     });
   }
 
+  // ---------- Para onde vamos ----------
+  // A rota sai do nosso servidor, calculada com as linhas e horários oficiais
+  // (GTFS). A IA só explica a rota escolhida, e o servidor descarta a
+  // explicação se ela citar uma linha que não está na rota.
+
+  const ir = {
+    estado: null,              // /api/viagem/estado
+    destino: null,             // { nome, endereco, lat, lon }
+    esperandoRotas: false,     // a rota falhou porque o servidor ainda não tinha as linhas
+    saindoDe: null,            // "voce" | "se"
+    opcoes: [],
+    escolhida: 0,
+    explicacoes: new Map(),    // índice -> "carregando" | { texto, modelo } | { erro }
+    aoVivo: new Map(),         // índice -> { minutos, recebidoEm } (previsão SPTrans do 1º ônibus)
+  };
+  const formIr = document.getElementById("form-ir");
+  const campoDestino = document.getElementById("campo-destino");
+  const avisoIr = document.getElementById("ir-aviso");
+  const listaLugares = document.getElementById("ir-lugares");
+  const caixaRotas = document.getElementById("ir-rotas");
+
+  // Como pedirJSON, mas devolve a mensagem que a API manda no erro.
+  async function pedirAPI(url, opcoes) {
+    const resp = await fetch(url, { cache: "no-store", ...(opcoes || {}) });
+    let dados = null;
+    try { dados = await resp.json(); } catch (e) { /* corpo sem JSON */ }
+    if (!resp.ok) {
+      const erro = new Error((dados && dados.mensagem) || "O servidor não respondeu agora.");
+      erro.status = resp.status;
+      throw erro;
+    }
+    return dados;
+  }
+
+  async function carregarEstadoIr() {
+    try { ir.estado = await pedirJSON("/api/viagem/estado"); } catch (e) { ir.estado = null; }
+    const e = ir.estado;
+    avisoIr.textContent =
+      !e ? "Sem conexão com o nosso servidor agora." :
+      e.rotas === "sem_gtfs" ? "As linhas e horários oficiais (GTFS) ainda não foram instalados no servidor. Dá para buscar o lugar, mas a rota ainda não sai." :
+      e.rotas === "carregando" ? "Carregando as linhas e horários oficiais…" :
+      e.rotas === "erro" ? "Não deu para ler as linhas e horários oficiais." : "";
+    if (e && e.rotas === "carregando") setTimeout(carregarEstadoIr, 3000);
+    // Destino escolhido antes das linhas estarem prontas: calcula agora.
+    if (e && e.rotas === "ok" && ir.esperandoRotas && ir.destino) escolherDestino(ir.destino);
+  }
+
+  formIr.addEventListener("submit", async (ev) => {
+    ev.preventDefault();
+    const q = campoDestino.value.trim();
+    if (q.length < 3) return;
+    campoDestino.blur(); // no celular, fecha o teclado
+    ir.destino = null;
+    ir.opcoes = [];
+    caixaRotas.replaceChildren();
+    limparRotaNoMapa();
+    listaLugares.replaceChildren(el("li", { class: "vazio" }, "Procurando…"));
+    try {
+      const dados = await pedirAPI(`/api/lugares?q=${encodeURIComponent(q)}`);
+      mostrarLugares(dados.lugares);
+      if (dados.lugares.length === 1) escolherDestino(dados.lugares[0]);
+    } catch (e) {
+      listaLugares.replaceChildren(el("li", { class: "vazio" }, e.message));
+    }
+  });
+
+  const km = (m) => m < 1000 ? `${Math.round(m / 10) * 10} m` : `${(m / 1000).toLocaleString("pt-BR", { maximumFractionDigits: 1 })} km`;
+
+  function mostrarLugares(lugares) {
+    if (!lugares.length) {
+      listaLugares.replaceChildren(el("li", { class: "vazio" },
+        "Não achamos esse lugar na Grande São Paulo. Tente de outro jeito, por exemplo com o nome da rua e o número."));
+      return;
+    }
+    const daqui = estado.voce ? estado.voce.coord : estado.centro;
+    listaLugares.replaceChildren(...lugares.map((l) => {
+      const escolhido = ir.destino && ir.destino.lat === l.lat && ir.destino.lon === l.lon;
+      return el("li", {},
+        el("button", {
+          type: "button",
+          class: "lugar",
+          "aria-pressed": String(!!escolhido),
+          onclick: () => escolherDestino(l),
+        },
+          el("span", { class: "lugar__nome" }, l.nome),
+          el("span", { class: "lugar__endereco" }, [l.endereco, `a ${km(metros(daqui, [l.lon, l.lat]))}`].filter(Boolean).join(" · "))));
+    }));
+  }
+
+  async function escolherDestino(l) {
+    ir.destino = l;
+    ir.esperandoRotas = false;
+    mostrarLugares([l]); // fica só o escolhido
+    const origem = estado.voce ? estado.voce.coord : estado.centro;
+    ir.saindoDe = estado.voce ? "voce" : "se";
+    caixaRotas.replaceChildren(el("p", { class: "vazio" }, "Calculando a rota com as linhas e horários oficiais…"));
+    try {
+      const de = `${origem[1].toFixed(6)},${origem[0].toFixed(6)}`;
+      const para = `${l.lat.toFixed(6)},${l.lon.toFixed(6)}`;
+      const dados = await pedirAPI(`/api/rota?de=${de}&para=${para}`);
+      if (ir.destino !== l) return;
+      ir.opcoes = dados.opcoes;
+      ir.escolhida = 0;
+      ir.explicacoes = new Map();
+      ir.aoVivo = new Map();
+      mostrarRotas();
+      if (ir.opcoes.length) {
+        desenharRota(true);
+        buscarAoVivo(0);
+      }
+    } catch (e) {
+      if (ir.destino !== l) return;
+      ir.esperandoRotas = e.status === 503;
+      caixaRotas.replaceChildren(el("p", { class: "vazio" }, e.message));
+    }
+  }
+
+  const corTrecho = (t) => t.modo === "onibus" || !t.linha || !t.linha.cor ? TINTA : `#${t.linha.cor}`;
+  const NOME_MODO = { onibus: "Ônibus", metro: "Metrô", trem: "Trem", outro: "Condução" };
+
+  function chipConducao(t) {
+    if (t.modo === "onibus") return el("span", { class: "linha" }, t.linha.codigo);
+    const fundo = t.linha.cor ? `#${t.linha.cor}` : TINTA;
+    const texto = t.linha.cor_texto ? `#${t.linha.cor_texto}` : "#ffffff";
+    return el("span", { class: "linha linha--trilho", style: `background:${fundo};color:${texto}` }, t.linha.codigo);
+  }
+
+  const minutosEntre = (a, b) => Math.max(1, Math.round((new Date(b) - new Date(a)) / 60000));
+  const horaISO = (iso) => hora(new Date(iso));
+  const nomeLocal = (l) => l.nome === "Destino" ? ir.destino.nome : l.nome === "Você" ? (ir.saindoDe === "voce" ? "onde você está" : "a Sé") : nomeProprio(l.nome);
+
+  function resumoOpcao(op) {
+    const partes = [`${op.minutos} min`];
+    partes.push(op.conducoes === 0 ? "só a pé" : plural(op.conducoes, "condução", "conduções"));
+    if (op.conducoes > 0 && op.caminhada_m >= 50) partes.push(`${km(op.caminhada_m)} a pé`);
+    return partes.join(" · ");
+  }
+
+  function detalheTrecho(t, i, primeiraConducao) {
+    if (t.modo === "a_pe") {
+      return el("li", { class: "trecho trecho--a-pe" },
+        el("span", { class: "trecho__marca", "aria-hidden": "true" }),
+        el("div", {},
+          el("p", { class: "trecho__titulo" }, `Ande ${minutosEntre(t.saida, t.chegada)} min (${km(t.metros)}) até ${nomeLocal(t.para)}`)));
+    }
+    const vivo = i === primeiraConducao ? ir.aoVivo.get(ir.escolhida) : null;
+    return el("li", { class: "trecho" },
+      el("span", { class: "trecho__marca", style: `background:${corTrecho(t)}`, "aria-hidden": "true" }),
+      el("div", {},
+        el("p", { class: "trecho__titulo" },
+          chipConducao(t), " ",
+          el("span", {}, `${NOME_MODO[t.modo] || "Condução"}${t.linha.nome && t.modo !== "onibus" ? ` ${t.linha.nome}` : ""}, sentido ${nomeProprio(t.linha.destino || t.linha.nome)}`)),
+        el("p", {}, `Suba em ${nomeLocal(t.de)} às ${horaISO(t.saida)}.`),
+        el("p", {}, `Desça em ${nomeLocal(t.para)} às ${horaISO(t.chegada)}, ${plural(t.paradas, "parada", "paradas")} depois.`),
+        vivo ? el("p", { class: "trecho__vivo" },
+          `Agora, pela SPTrans: o próximo ${t.linha.codigo} chega nessa parada em ${restante(vivo.minutos, vivo.recebidoEm)} min.`) : null));
+  }
+
+  function blocoIA() {
+    if (!ir.estado || !ir.estado.ia) return null;
+    const ex = ir.explicacoes.get(ir.escolhida);
+    if (!ex) {
+      return el("div", { class: "ia" },
+        el("button", { type: "button", class: "ia__botao", onclick: () => explicarOpcao(ir.escolhida) }, "Explicar com IA"),
+        el("p", { class: "ia__nota" }, "A IA (Gemini, do Google) recebe só esta rota: linhas, paradas e horários. Sua localização não vai."));
+    }
+    if (ex === "carregando") return el("div", { class: "ia" }, el("p", { class: "vazio" }, "A IA está escrevendo a explicação…"));
+    if (ex.erro) return el("div", { class: "ia" }, el("p", { class: "ia__erro" }, ex.erro));
+    return el("div", { class: "ia" },
+      el("h3", {}, "Explicado pela IA"),
+      ex.texto.split(/\n+/).filter((l) => l.trim()).map((l) => el("p", {}, l.trim())),
+      el("p", { class: "ia__nota" }, `Escrito por ${ex.modelo || "Gemini"} a partir da rota acima. Se algo não bater, vale a rota acima.`));
+  }
+
+  function mostrarRotas() {
+    const filhos = [el("p", { class: "ir-origem" },
+      ir.saindoDe === "voce" ? `Saindo de onde você está, agora (${hora(new Date())}).` : `Sem sua localização: saindo da Sé, agora (${hora(new Date())}).`)];
+    if (!ir.opcoes.length) {
+      filhos.push(el("p", { class: "vazio" },
+        "Pelos horários oficiais, não há como chegar lá saindo agora (as linhas daqui podem não estar rodando a esta hora)."));
+      caixaRotas.replaceChildren(...filhos);
+      return;
+    }
+    if (ir.opcoes.length > 1) {
+      filhos.push(el("ul", { class: "opcoes" }, ir.opcoes.map((op, i) =>
+        el("li", {}, el("button", {
+          type: "button",
+          class: "opcao",
+          "aria-pressed": String(i === ir.escolhida),
+          onclick: () => {
+            ir.escolhida = i;
+            mostrarRotas();
+            desenharRota(true);
+            if (!ir.aoVivo.has(i)) buscarAoVivo(i);
+          },
+        },
+          el("span", { class: "opcao__chegada" }, `Chega ${horaISO(op.chegada)}`),
+          el("span", { class: "opcao__resumo" }, resumoOpcao(op)),
+          el("span", { class: "opcao__linhas" }, op.trechos.filter((t) => t.linha).map(chipConducao)))))));
+    }
+    const op = ir.opcoes[ir.escolhida];
+    const primeira = op.trechos.findIndex((t) => t.modo === "onibus");
+    filhos.push(
+      el("p", { class: "ir-total" }, `Chega às ${horaISO(op.chegada)}`, el("span", {}, resumoOpcao(op))),
+      el("ol", { class: "trechos" }, op.trechos.map((t, i) => detalheTrecho(t, i, primeira))),
+      el("p", { class: "ir-fonte" }, "Linhas, paradas e horários da tabela oficial (GTFS). O trânsito pode mudar os horários."),
+      blocoIA());
+    caixaRotas.replaceChildren(...filhos.filter(Boolean));
+  }
+
+  async function explicarOpcao(i) {
+    ir.explicacoes.set(i, "carregando");
+    mostrarRotas();
+    try {
+      const dados = await pedirAPI("/api/rota/explicar", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ destino: ir.destino.nome, opcao: ir.opcoes[i] }),
+      });
+      ir.explicacoes.set(i, dados);
+    } catch (e) {
+      ir.explicacoes.set(i, { erro: e.message });
+    }
+    mostrarRotas();
+  }
+
+  // Previsão ao vivo da SPTrans para o primeiro ônibus da rota, se a parada
+  // do GTFS for a mesma da API Olho Vivo e a linha aparecer na previsão.
+  async function buscarAoVivo(i) {
+    const op = ir.opcoes[i];
+    const t = op && op.trechos.find((x) => x.modo === "onibus");
+    if (!t || !/^\d+$/.test(t.de.parada_id || "")) return;
+    try {
+      const dados = await pedirJSON(`/api/previsao?parada=${t.de.parada_id}`);
+      const l = dados.linhas.find((x) => x.letreiro === t.linha.codigo);
+      if (!l || ir.opcoes[i] !== op) return;
+      ir.aoVivo.set(i, { minutos: l.onibus[0].minutos, recebidoEm: Date.now() });
+      if (ir.escolhida === i) mostrarRotas();
+    } catch (e) { /* sem previsão ao vivo: fica só a tabela oficial */ }
+  }
+
+  function limparRotaNoMapa() {
+    atualizarFonte("rota", colecao([]));
+  }
+
+  function desenharRota(enquadrar) {
+    const op = ir.opcoes[ir.escolhida];
+    if (!op) return;
+    const feats = op.trechos.map((t) => ({
+      type: "Feature",
+      properties: { modo: t.modo, cor: corTrecho(t) },
+      geometry: { type: "LineString", coordinates: t.desenho },
+    }));
+    feats.push(ponto([ir.destino.lon, ir.destino.lat], { destino: true }));
+    atualizarFonte("rota", colecao(feats));
+    if (!enquadrar) return;
+    const pts = op.trechos.flatMap((t) => t.desenho);
+    const limites = pts.reduce((b, p) => b.extend(p), new maplibregl.LngLatBounds(pts[0], pts[0]));
+    mapa.fitBounds(limites, { padding: 56, maxZoom: 16, duration: menosMovimento ? 0 : 900 });
+  }
+
   // ---------- Modos ----------
 
   const botaoPerto = document.getElementById("modo-perto");
   const botaoCidade = document.getElementById("modo-cidade");
+  const botaoIr = document.getElementById("modo-ir");
 
   function mostrarVista(nome) {
-    ["perto", "cidade", "linha"].forEach((v) => { document.getElementById(`vista-${v}`).hidden = v !== nome; });
+    ["perto", "ir", "cidade", "linha"].forEach((v) => { document.getElementById(`vista-${v}`).hidden = v !== nome; });
     botaoPerto.setAttribute("aria-pressed", String(nome === "perto"));
+    botaoIr.setAttribute("aria-pressed", String(nome === "ir"));
     botaoCidade.setAttribute("aria-pressed", String(nome === "cidade"));
+    if (nome !== "ir") limparRotaNoMapa(); // a rota só aparece no mapa na aba dela
   }
 
   function trocarModo(novo, opcoes) {
@@ -865,12 +1153,20 @@
     estado.modo = novo;
     mostrarVista(novo);
     folha.scrollTop = 0;
+    if (novo === "ir") {
+      carregarEstadoIr();
+      if (ir.opcoes.length) desenharRota(true);
+      else if (!celular()) campoDestino.focus({ preventScroll: true });
+      buscarFrota();
+      return;
+    }
     if (opcoes.semVoar) { buscarFrota(); return; }
     // O fim do voo dispara "moveend", que busca os ônibus da área nova.
     if (novo === "perto") voar({ center: estado.centro, zoom: 15.5 });
     else voar({ center: CENTRO_CIDADE, zoom: 10.2 });
   }
   botaoPerto.addEventListener("click", () => trocarModo("perto"));
+  botaoIr.addEventListener("click", () => trocarModo("ir"));
   botaoCidade.addEventListener("click", () => trocarModo("cidade"));
 
   // ---------- Atualização periódica ----------

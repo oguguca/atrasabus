@@ -26,11 +26,15 @@ Site (`web/`). Só mostra dado real da SPTrans; o que não existe não aparece:
   quando dois ônibus da mesma linha vêm juntos
 - [x] Linhas rodando perto agora; tela da linha com os ônibus dela no mapa
 - [x] "A cidade": frota rodando agora e ônibus andando grudados (comboios)
+- [x] "Para onde vamos": busca o lugar, calcula a rota de ônibus, metrô e trem
+  com a tabela oficial (GTFS) e uma IA (Gemini) explica a rota em texto
 - [ ] Todas as paradas e trajetos das linhas (dependem do GTFS)
 - [ ] Rankings de espera e nossa própria previsão (dependem do histórico no banco)
 
-A localização fica no navegador. Só a área do mapa vai para o nosso servidor,
-para buscar os ônibus e as paradas dali; o servidor não guarda nada disso.
+A localização só vai para o nosso servidor como área do mapa (para buscar os
+ônibus e as paradas dali) e como ponto de partida de uma rota; o servidor não
+guarda nada disso. Para a IA vão só nomes de linhas e paradas e horários,
+nunca coordenadas.
 Sem conexão com a API, o mapa fica sem ônibus e a tela avisa.
 
 ## Rodando o site com dados reais
@@ -43,8 +47,6 @@ go run ./cmd/servidor
 # para simular uma posição sem GPS: http://127.0.0.1:8080/?lat=-23.5614&lon=-46.6559
 ```
 
-| Rota                                        | O que devolve                                   |
-|---------------------------------------------|-------------------------------------------------|
 | Rota | O que devolve |
 |------|---------------|
 | `GET /api/posicoes` | todos os ônibus da última coleta |
@@ -54,6 +56,10 @@ go run ./cmd/servidor
 | `GET /api/previsao?parada=codigo` | previsão de chegada da SPTrans, com os minutos calculados |
 | `GET /api/comboios` | grupos de ônibus da mesma linha andando grudados agora |
 | `GET /api/saude` | hora e idade da última coleta (503 se velha) |
+| `GET /api/viagem/estado` | se as rotas (GTFS), a busca de lugares e a IA estão prontas |
+| `GET /api/lugares?q=texto` | lugares na Grande São Paulo com esse nome ou endereço |
+| `GET /api/rota?de=lat,lon&para=lat,lon` | opções de viagem saindo agora, pela tabela oficial |
+| `POST /api/rota/explicar` | texto da IA explicando uma opção (`{destino, opcao}`) |
 
 Cada ônibus vai como lista na ordem de `campos`
 (`prefixo, linha, id_linha, sentido, destino, lat, lon, horario, acessivel`),
@@ -66,6 +72,22 @@ ao mesmo tempo viram uma chamada só à SPTrans.
 |---------------------|------------------|----------------------------------|
 | `SERVIDOR_ENDERECO` | `127.0.0.1:8080` | onde o servidor escuta           |
 | `SITE_DIR`          | `web`            | pasta dos arquivos do site       |
+| `GTFS_ARQUIVO`      | `dados/gtfs/gtfs.zip` | linhas e horários oficiais (GTFS) |
+| `GEMINI_API_KEY`    | (opcional)       | chave da IA; sem ela, rotas sem explicação |
+| `GEMINI_MODELO`     | o Flash estável mais novo | modelo do Gemini            |
+| `NOMINATIM_URL`     | Nominatim público | serviço de busca de lugares     |
+| `LUGARES_USER_AGENT`| `transit-route-planner/0.1` | identificação nos pedidos ao Nominatim |
+
+### Aba "Para onde vamos"
+
+Precisa de dois passos manuais:
+
+1. **GTFS da SPTrans.** Baixe o arquivo GTFS no portal de desenvolvedores da
+   SPTrans (pede login) e salve como `dados\gtfs\gtfs.zip`. Sem ele, a aba
+   busca o lugar mas avisa que a rota ainda não sai.
+2. **Chave do Gemini (grátis).** Crie em aistudio.google.com e rode
+   `setx GEMINI_API_KEY "sua-chave"` (reabra o terminal). Sem ela, a rota
+   aparece sem o botão "Explicar com IA".
 
 As variáveis do coletor (abaixo) também valem aqui.
 
@@ -99,11 +121,15 @@ cmd/coletor/            só coleta, sem servir nada
 cmd/servidor/           coleta + API + site num processo só
 internal/coleta/        loop de coleta compartilhado pelos dois comandos
 internal/config/        leitura das variáveis de ambiente
-internal/api/           rotas /api/*: posições, paradas, previsão, comboios, saúde
+internal/api/           rotas /api/*: posições, paradas, previsão, comboios, viagem, saúde
+internal/gtfs/          leitura do GTFS (paradas, linhas, viagens, frequências, formas)
+internal/rota/          planejador de rotas (RAPTOR) sobre o GTFS
+internal/lugares/       busca de lugares no Nominatim (OpenStreetMap)
+internal/ia/            cliente do Gemini e conferência do texto da IA
 internal/olhovivo/      cliente HTTP da API e tipos do JSON
 internal/armazenamento/ gravação atômica dos snapshots brutos
 internal/retry/         retentativa com backoff exponencial
-web/                    site estático (HTML, CSS, JS, dados simulados)
+web/                    site estático (HTML, CSS, JS)
 ```
 
 ## Decisões
@@ -132,6 +158,13 @@ web/                    site estático (HTML, CSS, JS, dados simulados)
   servidor pega as linhas com ônibus na área e pede as paradas de cada uma.
   A SPTrans só devolve parte das paradas de cada linha (a 875A, por exemplo,
   vem com 6), então algumas paradas reais não aparecem até entrar o GTFS.
+- **A rota é calculada por nós, a IA só explica.** IA sozinha inventa linhas.
+  O servidor calcula a rota com a tabela oficial (algoritmo RAPTOR: até 4
+  conduções, até 1 km a pé na ponta, até 400 m de baldeação a pé) e manda
+  para o Gemini só os passos. Se o texto citar uma linha que não está na rota,
+  o servidor joga o texto fora e mostra um erro.
+- **Busca de lugares com respeito ao Nominatim.** No máximo 1 pedido por
+  segundo, resultados guardados por 24 h e busca limitada à Grande São Paulo.
 - **Resposta completa comprimida uma vez por coleta.** Cerca de 7.600 ônibus
   viram 640 KB de JSON, ou 135 KB em gzip, servidos em ~3 ms. Com `bbox` (o
   site pede só a área da tela) a região da Paulista dá ~5,6 KB.
