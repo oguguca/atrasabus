@@ -44,9 +44,10 @@ func (v veiculo) lista() []any {
 }
 
 type infoLinha struct {
-	letreiro string
-	sentido  int
-	destino  string
+	letreiro  string
+	sentido   int
+	destino   string
+	terminais [2]string // lt0 e lt1: as duas pontas da linha
 }
 
 type estado struct {
@@ -130,7 +131,8 @@ func montar(pos *olhovivo.Posicoes, coletadoEm time.Time, a *estado) *estado {
 	linhas := make(map[int]infoLinha, len(pos.Linhas))
 	for _, l := range pos.Linhas {
 		destino := l.Destino()
-		linhas[l.Codigo] = infoLinha{letreiro: l.Letreiro, sentido: l.Sentido, destino: destino}
+		linhas[l.Codigo] = infoLinha{letreiro: l.Letreiro, sentido: l.Sentido, destino: destino,
+			terminais: [2]string{l.TerminalPrincipal, l.TerminalSecundario}}
 		for _, v := range l.Veiculos {
 			vs = append(vs, veiculo{
 				prefixo:   string(v.Prefixo),
@@ -223,6 +225,15 @@ func (s *Servidor) posicoes(w http.ResponseWriter, r *http.Request) {
 
 	bboxTexto := r.URL.Query().Get("bbox")
 	linhaTexto := r.URL.Query().Get("linha")
+	if valores, ok := r.URL.Query()["trecho"]; ok {
+		ts, err := lerTrechos(valores)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		escreverJSON(w, r, e.resposta(e.daRota(ts)))
+		return
+	}
 	if bboxTexto == "" && linhaTexto == "" {
 		if aceitaGzip && e.todosGzip != nil {
 			w.Header().Set("Content-Encoding", "gzip")

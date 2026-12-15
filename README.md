@@ -52,6 +52,7 @@ go run ./cmd/servidor
 | `GET /api/posicoes` | todos os ônibus da última coleta |
 | `GET /api/posicoes?bbox=oeste,sul,leste,norte` | só os ônibus dentro do retângulo |
 | `GET /api/posicoes?linha=id` | só os ônibus de uma linha num sentido |
+| `GET /api/posicoes?trecho=letreiro\|destino` | só os ônibus das linhas de uma rota, no sentido dela (repita `trecho`; vazio = nenhum) |
 | `GET /api/paradas?bbox=oeste,sul,leste,norte` | paradas que a SPTrans informa na área (até ~5 km de lado) |
 | `GET /api/previsao?parada=codigo` | previsão de chegada da SPTrans, com os minutos calculados |
 | `GET /api/comboios` | grupos de ônibus da mesma linha andando grudados agora |
@@ -208,6 +209,12 @@ web/                    site estático (HTML, CSS, JS)
   conduções, até 1 km a pé na ponta, até 400 m de baldeação a pé) e manda
   para o Gemini só os passos. Se o texto citar uma linha que não está na rota,
   o servidor joga o texto fora e mostra um erro.
+- **Na aba da rota, só os ônibus da rota.** Com a frota inteira o mapa
+  virava um mar de pontos. Ali aparecem só a rota e os ônibus das linhas
+  dela indo para o mesmo lado; os pontos de parada saem. O sentido é
+  conferido pelos dois terminais que a SPTrans informa para a linha (o
+  destino do GTFS bate com eles em 90% das linhas); quando não bate (linha
+  circular, nome diferente), aparece a linha toda, sem chutar o sentido.
 - **IA com reserva e sem texto pela metade.** O servidor pede pouco
   raciocínio ao Gemini (o padrão gastava o limite de tokens e cortava o
   texto no meio). Se o modelo mais novo estiver sobrecarregado, tenta o

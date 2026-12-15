@@ -42,6 +42,7 @@
     velha: false,         // a última coleta é velha demais para mostrar
     inicioAnimacao: 0,
     daLinha: null,        // id da linha quando os veículos são só dela (tela da linha)
+    daRota: false,        // os veículos são só os da rota escolhida (aba "Para onde vamos")
   };
 
   const grudados = {
@@ -201,15 +202,13 @@
   // Quanto mais velha a posição, mais apagado o ônibus (normal: até ~45 s).
   const OPACIDADE_ONIBUS = ["interpolate", ["linear"], ["get", "idade"], 60, 1, GPS_VELHO_S, 0.35];
 
-  // Com uma rota no mapa, pontos e ônibus continuam lá (são reais), mas
-  // apagados, para a rota ler primeiro.
-  function apagarFundo(apagar) {
+  // Na aba "Para onde vamos" o mapa mostra só a rota e os ônibus das linhas
+  // dela: os pontos de parada saem, para não poluir.
+  function paradasNoModo() {
     if (!mapa.getLayer("paradas")) return;
-    const fundo = apagar ? 0.3 : 1;
-    mapa.setPaintProperty("paradas", "circle-opacity", fundo);
-    mapa.setPaintProperty("paradas", "circle-stroke-opacity", fundo);
-    mapa.setPaintProperty("onibus", "circle-opacity", apagar ? ["*", 0.4, OPACIDADE_ONIBUS] : OPACIDADE_ONIBUS);
-    mapa.setPaintProperty("onibus", "circle-stroke-opacity", apagar ? 0.4 : 1);
+    const vis = estado.modo === "ir" ? "none" : "visible";
+    mapa.setLayoutProperty("paradas", "visibility", vis);
+    mapa.setLayoutProperty("parada-selecionada", "visibility", vis);
   }
 
   // "style.load" chega assim que o estilo do mapa é lido, antes dos quadros
@@ -285,6 +284,7 @@
       filter: ["==", ["get", "tipo"], "ponto"],
       paint: { "circle-radius": 7, "circle-color": "#2563eb", "circle-stroke-color": "#ffffff", "circle-stroke-width": 3 },
     });
+    paradasNoModo();
 
     const popup = new maplibregl.Popup({ closeButton: false, closeOnClick: false, offset: 10 });
     mapa.on("mouseenter", "onibus", (e) => {
@@ -372,9 +372,14 @@
     if (!mapa.getSource("onibus")) return;
     const meu = ++pedidoFrota;
     const daLinha = estado.modo === "linha" ? estado.linha.id : null;
+    const daRota = estado.modo === "ir";
     let url;
     if (daLinha) {
       url = `/api/posicoes?linha=${estado.linha.id}`;
+    } else if (daRota) {
+      // Só os ônibus das linhas da rota, no sentido dela. Sem rota, nenhum.
+      const ts = trechosDaRota();
+      url = "/api/posicoes?" + (ts.length ? ts.map((t) => `trecho=${encodeURIComponent(t)}`).join("&") : "trecho=");
     } else {
       const area = areaDosOnibus();
       url = "/api/posicoes" + (area ? `?bbox=${area}` : "");
@@ -409,6 +414,7 @@
       frota.referenciaGPS = dados.referencia_gps || 0;
       frota.inicioAnimacao = agora;
       frota.daLinha = daLinha;
+      frota.daRota = daRota;
       vigiarFrota();
       desenharFrota();
       aoMudarFrota();
@@ -810,6 +816,13 @@
       blocoLinhasPerto.hidden = true;
       return;
     }
+    if (frota.daLinha || frota.daRota) {
+      // Na memória só estão os ônibus de uma linha ou da rota: a conta de
+      // "perto" sairia errada. Ela volta com a próxima busca nesta aba.
+      pertoReal.textContent = `Atualizando os ônibus perto ${onde}…`;
+      blocoLinhasPerto.hidden = true;
+      return;
+    }
     const porLinha = new Map();
     let total = 0;
     let parados = 0;
@@ -1037,6 +1050,7 @@
     ir.opcoes = [];
     caixaRotas.replaceChildren();
     limparRotaNoMapa();
+    buscarFrota(); // sem rota, nenhum ônibus
     listaLugares.replaceChildren(el("li", { class: "vazio" }, "Procurando…"));
     buscaCorrigida = null;
     try {
@@ -1100,6 +1114,7 @@
         desenharRota(true);
         buscarAoVivo(0);
       }
+      buscarFrota(); // ônibus das linhas desta rota
     } catch (e) {
       if (ir.destino !== l) return;
       ir.esperandoRotas = e.status === 503;
@@ -1221,6 +1236,7 @@
             ir.escolhida = i;
             mostrarRotas();
             desenharRota(true);
+            buscarFrota();
             if (!ir.aoVivo.has(i)) buscarAoVivo(i);
           },
         },
@@ -1293,7 +1309,13 @@
 
   function limparRotaNoMapa() {
     atualizarFonte("rota", colecao([]));
-    apagarFundo(false);
+  }
+
+  // Conduções de ônibus da opção escolhida, como a API pede ("linha|destino").
+  function trechosDaRota() {
+    const op = ir.opcoes[ir.escolhida];
+    if (!op) return [];
+    return op.trechos.filter((t) => t.modo === "onibus" && t.linha).map((t) => `${t.linha.codigo}|${t.linha.destino}`);
   }
 
   function desenharRota(enquadrar) {
@@ -1306,7 +1328,6 @@
     }));
     feats.push(ponto([ir.destino.lon, ir.destino.lat], { destino: true }));
     atualizarFonte("rota", colecao(feats));
-    apagarFundo(true);
     if (!enquadrar) return;
     const pts = op.trechos.flatMap((t) => t.desenho);
     const limites = pts.reduce((b, p) => b.extend(p), new maplibregl.LngLatBounds(pts[0], pts[0]));
@@ -1325,6 +1346,7 @@
     botaoIr.setAttribute("aria-pressed", String(nome === "ir"));
     botaoCidade.setAttribute("aria-pressed", String(nome === "cidade"));
     if (nome !== "ir") limparRotaNoMapa(); // a rota só aparece no mapa na aba dela
+    paradasNoModo();
   }
 
   function trocarModo(novo, opcoes) {
