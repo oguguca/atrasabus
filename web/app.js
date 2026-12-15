@@ -336,6 +336,19 @@
         "circle-stroke-opacity": opacidadeOnibus(null),
       },
     });
+    mapa.addSource("reais", { type: "geojson", data: colecao([]) });
+    mapa.addLayer({
+      id: "reais", type: "circle", source: "reais",
+      layout: { visibility: "none" },
+      paint: {
+        "circle-radius": ["interpolate", ["linear"], ["zoom"], 9, 2, 15, 6.5],
+        "circle-color": TINTA,
+        "circle-stroke-color": "#ffffff",
+        "circle-stroke-width": ["interpolate", ["linear"], ["zoom"], 9, 0.5, 15, 1.5],
+        // Posição velha (o ônibus parou de mandar GPS) fica mais apagada.
+        "circle-opacity": ["interpolate", ["linear"], ["get", "idade"], 90, 1, 240, 0.35],
+      },
+    });
     mapa.addLayer({
       id: "voce", type: "circle", source: "voce",
       filter: ["==", ["get", "tipo"], "ponto"],
@@ -357,6 +370,25 @@
       mapa.on("mouseleave", camada, () => { mapa.getCanvas().style.cursor = ""; popup.remove(); });
       mapa.on("click", camada, (e) => { popup.remove(); abrirLinha(e.features[0].properties.linha); });
     });
+    mapa.on("mouseenter", "reais", (e) => {
+      mapa.getCanvas().style.cursor = "pointer";
+      const p = e.features[0].properties;
+      const v = real.veiculos.get(p.prefixo);
+      if (!v) return;
+      const quando = new Date(v.horario * 1000);
+      popup.setLngLat(e.features[0].geometry.coordinates)
+        .setHTML(`<strong>${v.linha}</strong> para ${v.destino}<br>Ônibus ${p.prefixo}, posição das ${hora(quando)}` +
+          (v.acessivel ? "<br>Acessível" : ""))
+        .addTo(mapa);
+    });
+    mapa.on("mouseleave", "reais", () => { mapa.getCanvas().style.cursor = ""; popup.remove(); });
+    // Tocar num ônibus real destaca todos da mesma linha; tocar de novo limpa.
+    mapa.on("click", "reais", (e) => {
+      const linha = e.features[0].properties.linha;
+      focarLinhaReal(real.linhaEmFoco === linha ? null : linha);
+    });
+    buscarReais();
+
     mapa.on("mouseenter", "paradas", () => { mapa.getCanvas().style.cursor = "pointer"; });
     mapa.on("mouseleave", "paradas", () => { mapa.getCanvas().style.cursor = ""; });
     mapa.on("click", "paradas", (e) => {
@@ -369,6 +401,155 @@
     const passo = menosMovimento ? 30 : 0.2;
     setInterval(() => andar(passo), passo * 1000);
   });
+
+  // ---------- Ônibus reais (nossa API) ----------
+  // Se o site estiver sendo servido pelo nosso servidor Go, /api/posicoes
+  // devolve a última posição de cada ônibus. Aí os simulados somem do mapa.
+  // Servido por um servidor estático qualquer, a API não existe e tudo segue
+  // simulado.
+
+  const real = {
+    ativo: false,
+    veiculos: new Map(), // prefixo -> { linha, destino, horario, acessivel, de, para }
+    coletadoEm: null,
+    inicioAnimacao: 0,
+    linhaEmFoco: null,
+  };
+  const ANIMACAO_MS = 1500;
+  const MINUSCULAS = new Set(["de", "da", "do", "das", "dos", "e"]);
+
+  // "TERM. PQ. D. PEDRO II" -> "Term. Pq. D. Pedro II"
+  function nomeProprio(texto) {
+    return texto.toLowerCase().split(" ").map((p, i) => {
+      if (/^(i|ii|iii|iv|v|vi)$/.test(p)) return p.toUpperCase();
+      if (i > 0 && MINUSCULAS.has(p)) return p;
+      return p.charAt(0).toUpperCase() + p.slice(1);
+    }).join(" ");
+  }
+
+  function bboxDaTela() {
+    if (mapa.getZoom() < 11) return null; // de longe, a frota inteira
+    const b = mapa.getBounds();
+    const mx = (b.getEast() - b.getWest()) * 0.3;
+    const my = (b.getNorth() - b.getSouth()) * 0.3;
+    return [b.getWest() - mx, b.getSouth() - my, b.getEast() + mx, b.getNorth() + my].map((n) => n.toFixed(5)).join(",");
+  }
+
+  function posicaoReal(v, agora) {
+    if (menosMovimento) return v.para;
+    const f = Math.min(1, (agora - real.inicioAnimacao) / ANIMACAO_MS);
+    const s = f * f * (3 - 2 * f); // suaviza começo e fim
+    return [v.de[0] + (v.para[0] - v.de[0]) * s, v.de[1] + (v.para[1] - v.de[1]) * s];
+  }
+
+  function geoReais(agora) {
+    const segundos = Date.now() / 1000;
+    const feats = [];
+    real.veiculos.forEach((v, prefixo) => {
+      feats.push({
+        type: "Feature",
+        properties: { prefixo, linha: v.linha, idade: Math.round(segundos - v.horario) },
+        geometry: { type: "Point", coordinates: posicaoReal(v, agora) },
+      });
+    });
+    return colecao(feats);
+  }
+
+  function desenharReais() {
+    const fonte = mapa.getSource("reais");
+    if (!fonte) return;
+    const agora = performance.now();
+    fonte.setData(geoReais(agora));
+    if (!menosMovimento && agora - real.inicioAnimacao < ANIMACAO_MS) requestAnimationFrame(desenharReais);
+  }
+
+  let buscando = false;
+  async function buscarReais() {
+    if (buscando || !mapa.getSource("reais")) return;
+    buscando = true;
+    try {
+      const bbox = bboxDaTela();
+      const resp = await fetch("/api/posicoes" + (bbox ? `?bbox=${bbox}` : ""), { cache: "no-store" });
+      if (!resp.ok) throw new Error(`status ${resp.status}`);
+      const dados = await resp.json();
+      const i = Object.fromEntries(dados.campos.map((c, k) => [c, k]));
+
+      const agora = performance.now();
+      const novos = new Map();
+      dados.veiculos.forEach((x) => {
+        const prefixo = x[i.prefixo];
+        const para = [x[i.lon], x[i.lat]];
+        const antigo = real.veiculos.get(prefixo);
+        novos.set(prefixo, {
+          linha: x[i.linha],
+          destino: nomeProprio(x[i.destino]),
+          horario: x[i.horario],
+          acessivel: x[i.acessivel],
+          de: antigo ? posicaoReal(antigo, agora) : para,
+          para,
+        });
+      });
+      real.veiculos = novos;
+      real.coletadoEm = new Date(dados.coletado_em);
+      real.inicioAnimacao = agora;
+      real.totalCidade = dados.total_cidade;
+      if (!real.ativo) ativarReal();
+      desenharReais();
+      atualizarTextosReais();
+    } catch (e) {
+      // Sem API (site estático) ou sem coleta ainda: fica no modo simulado.
+    } finally {
+      buscando = false;
+    }
+  }
+
+  function ativarReal() {
+    real.ativo = true;
+    // Ônibus e trajetos simulados saem do mapa; a tela da linha (simulada)
+    // continua usando "trajeto-destaque".
+    ["onibus", "comboio", "trajetos"].forEach((c) => mapa.setLayoutProperty(c, "visibility", "none"));
+    mapa.setLayoutProperty("reais", "visibility", "visible");
+  }
+
+  function focarLinhaReal(linha) {
+    real.linhaEmFoco = linha;
+    const op = linha ? ["case", ["==", ["get", "linha"], linha], 1, 0.15] : ["interpolate", ["linear"], ["get", "idade"], 90, 1, 240, 0.35];
+    mapa.setPaintProperty("reais", "circle-opacity", op);
+    mapa.setPaintProperty("reais", "circle-stroke-opacity", linha ? op : 1);
+  }
+
+  const rodape = document.querySelector(".rodape");
+  const frotaAgora = document.getElementById("frota-agora");
+  function atualizarTextosReais() {
+    if (!real.ativo) return;
+    rodape.textContent =
+      `Ônibus no mapa: posições reais da SPTrans, coletadas às ${hora(real.coletadoEm)}. ` +
+      "Paradas, horários e rankings ainda são simulados. Sua localização não sai do seu aparelho.";
+    if (real.totalCidade && frotaAgora) {
+      frotaAgora.textContent = `${real.totalCidade.toLocaleString("pt-BR")} ônibus rodando agora, segundo a SPTrans.`;
+    }
+    atualizarPertoReal();
+  }
+
+  // Quantos ônibus reais estão a menos de 1 km de quem usa o site.
+  const pertoReal = document.getElementById("perto-real");
+  function atualizarPertoReal() {
+    if (!real.ativo || !pertoReal) return;
+    const ref = estado.voce ? estado.voce.coord : estado.centro;
+    let n = 0;
+    real.veiculos.forEach((v) => { if (metros(v.para, ref) <= 1000) n += 1; });
+    const onde = estado.voce ? "de você" : "da Sé";
+    pertoReal.textContent = n === 0
+      ? `Nenhum ônibus a menos de 1 km ${onde} agora.`
+      : `${n} ${n === 1 ? "ônibus" : "ônibus"} a menos de 1 km ${onde} agora.`;
+  }
+
+  let esperaMovimento = null;
+  mapa.on("moveend", () => {
+    clearTimeout(esperaMovimento);
+    esperaMovimento = setTimeout(buscarReais, 400);
+  });
+  setInterval(buscarReais, 15000);
 
   // ---------- Ruas reais para os ônibus do bairro ----------
   // Lê as avenidas e ruas principais dos dados do próprio mapa (já baixados
@@ -651,6 +832,7 @@
 
   function mostrarParadas() {
     relogio.textContent = `Atualizado às ${hora(estado.atualizadoEm)}.`;
+    atualizarPertoReal();
     listaParadas.replaceChildren();
     estado.arredores.paradas.slice(0, 4).forEach((p) => {
       const linhas = chegadasPorLinha(p).map((cs) => {
@@ -771,7 +953,11 @@
     trocarModo(estado.modoAntesDaLinha, opcoes);
   }
   document.getElementById("voltar").addEventListener("click", () => fecharLinha({}));
-  document.addEventListener("keydown", (e) => { if (e.key === "Escape" && estado.modo === "linha") fecharLinha({}); });
+  document.addEventListener("keydown", (e) => {
+    if (e.key !== "Escape") return;
+    if (estado.modo === "linha") fecharLinha({});
+    else if (real.linhaEmFoco) focarLinhaReal(null);
+  });
 
   // ---------- A cidade ----------
 

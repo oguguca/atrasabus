@@ -281,6 +281,16 @@ button { font: inherit; color: inherit; }
 
 /* ---------- Relógio, seleção e linha clicável ---------- */
 
+.perto-real:empty, .frota-agora:empty { display: none; }
+.perto-real {
+  margin: -0.5rem 0 1.25rem;
+  padding: 0.5rem 0.75rem;
+  background: var(--papel-2);
+  border-radius: 6px;
+  font-weight: 600;
+}
+.frota-agora { margin: 0 0 0.5rem; font-size: var(--t-2); font-weight: 600; }
+
 .relogio { margin: -0.75rem 0 1.25rem; font-size: var(--t-1); color: var(--tinta-2); font-variant-numeric: tabular-nums; }
 
 .parada { scroll-margin-top: 4.5rem; }
