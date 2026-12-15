@@ -74,6 +74,7 @@ type Servidor struct {
 	paradas     *cache[int, []olhovivo.Parada]
 	previsoes   *cache[int, []byte]
 	viagem      viagem
+	novaColeta  avisador // acorda /api/eventos a cada Atualizar
 	log         *slog.Logger
 }
 
@@ -130,6 +131,7 @@ func (s *Servidor) Atualizar(pos *olhovivo.Posicoes, coletadoEm time.Time) {
 	}
 	e.todosGzip = gz
 	s.atual.Store(e)
+	s.novaColeta.avisar() // depois do Store: quem acordar já lê a coleta nova
 }
 
 type corpoPosicoes struct {
@@ -165,6 +167,7 @@ func (s *Servidor) Rotas() http.Handler {
 	mux.HandleFunc("GET /api/paradas", s.rotaParadas)
 	mux.HandleFunc("GET /api/previsao", s.rotaPrevisao)
 	mux.HandleFunc("GET /api/saude", s.saude)
+	mux.HandleFunc("GET /api/eventos", s.eventos)
 	s.rotasViagem(mux)
 	return mux
 }
