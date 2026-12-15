@@ -14,26 +14,49 @@ Módulo 1 (coleta), em andamento:
 - [x] Armazenamento bruto em disco (`dados/raw/AAAA-MM-DD/HHMMSS.json.gz`, UTC)
 - [x] Retentativa com backoff exponencial para falhas passageiras
 - [x] Encerramento limpo com Ctrl+C
+- [x] API HTTP com as posições da última coleta (`cmd/servidor`)
 - [ ] Banco PostgreSQL + TimescaleDB + PostGIS (Docker)
 
-Site (`web/`), primeira versão com **dados simulados**:
+Site (`web/`):
 
 - [x] Parte da localização do usuário: paradas mais próximas e próximos ônibus
   (sem permissão ou fora de SP, mostra a região da Sé e explica o motivo)
 - [x] Aviso quando dois ônibus da mesma linha chegam juntos e o próximo demora
 - [x] Mapa ao vivo com cada ônibus na cor da sua região (a pintura da SPTrans)
 - [x] "A cidade": linhas que mais fazem esperar, comboios e ranking por região
-- [ ] Ligar na nossa API quando a coleta real começar
-
-Para abrir o site localmente:
-
-```powershell
-python -m http.server 8765 --directory web
-# depois abra http://127.0.0.1:8765
-# para simular uma posição sem GPS: http://127.0.0.1:8765/?lat=-23.5614&lon=-46.6559
-```
+- [x] Ônibus do mapa vêm da nossa API: posições reais da SPTrans
+- [ ] Paradas, horários e rankings reais (dependem do GTFS e do banco);
+  por enquanto são simulados
 
 A localização é usada só no navegador: nenhuma coordenada é enviada a servidor.
+Sem a API rodando, o site cai para os dados simulados.
+
+## Rodando o site com dados reais
+
+`cmd/servidor` faz a coleta e serve o site e a API no mesmo processo:
+
+```powershell
+go run ./cmd/servidor
+# abra http://127.0.0.1:8080
+# para simular uma posição sem GPS: http://127.0.0.1:8080/?lat=-23.5614&lon=-46.6559
+```
+
+| Rota                                        | O que devolve                                   |
+|---------------------------------------------|-------------------------------------------------|
+| `GET /api/posicoes`                         | todos os ônibus da última coleta                |
+| `GET /api/posicoes?bbox=oeste,sul,leste,norte` | só os ônibus dentro do retângulo             |
+| `GET /api/saude`                            | hora e idade da última coleta (503 se velha)    |
+
+Cada ônibus vai como lista na ordem de `campos`
+(`prefixo, linha, sentido, destino, lat, lon, horario, acessivel`), o que
+deixa a resposta menor que um objeto por ônibus.
+
+| Variável            | Padrão           | Descrição                        |
+|---------------------|------------------|----------------------------------|
+| `SERVIDOR_ENDERECO` | `127.0.0.1:8080` | onde o servidor escuta           |
+| `SITE_DIR`          | `web`            | pasta dos arquivos do site       |
+
+As variáveis do coletor (abaixo) também valem aqui.
 
 ## Rodando o coletor
 
@@ -61,7 +84,11 @@ go test ./...
 ## Estrutura
 
 ```
-cmd/coletor/            loop de coleta, configuração, sinais
+cmd/coletor/            só coleta, sem servir nada
+cmd/servidor/           coleta + API + site num processo só
+internal/coleta/        loop de coleta compartilhado pelos dois comandos
+internal/config/        leitura das variáveis de ambiente
+internal/api/           rotas /api/posicoes e /api/saude
 internal/olhovivo/      cliente HTTP da API e tipos do JSON
 internal/armazenamento/ gravação atômica dos snapshots brutos
 internal/retry/         retentativa com backoff exponencial
@@ -79,3 +106,22 @@ web/                    site estático (HTML, CSS, JS, dados simulados)
   URL antes de ir para o log.
 - **Falha numa rodada não derruba o coletor.** Só token recusado na partida é
   fatal, porque é erro de configuração e insistir não resolve.
+- **Coleta a cada 30 s.** Medido nos dados reais: cada ônibus manda posição
+  mais ou menos a cada 40 s, então 30 s não perde nenhuma. Coletar mais
+  rápido só repetiria dados.
+- **Coleta e API no mesmo processo, por enquanto.** Sem banco nem Redis ainda,
+  a última coleta fica em memória e a API lê dela direto. Quando o banco
+  existir, os dois se separam.
+- **Resposta completa comprimida uma vez por coleta.** Cerca de 7.600 ônibus
+  viram 640 KB de JSON, ou 135 KB em gzip, servidos em ~3 ms. Com `bbox` (o
+  site pede só a área da tela) a região da Paulista dá ~5,6 KB.
+
+## Números medidos
+
+| O quê                                    | Valor           |
+|------------------------------------------|-----------------|
+| Ônibus em circulação (dia útil, tarde)   | ~7.600          |
+| Linhas com ônibus rodando                | ~1.990          |
+| Snapshot bruto de `/Posicao`             | ~1 MB, 170 KB gz |
+| Disco por dia, coletando a cada 30 s     | ~490 MB         |
+| Intervalo típico entre posições de um ônibus | ~40 s       |
