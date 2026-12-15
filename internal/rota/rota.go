@@ -28,7 +28,8 @@ const (
 	tempoBaldeacao  = 60   // s: folga mínima para trocar de condução
 	maximoConducoes = 4    // ônibus/metrô/trem numa viagem
 	esperaMaxima    = 90 * 60
-	caminhadaDireta = 2500 // m: até aqui, oferece ir só a pé
+	caminhadaDireta = 2500   // m: até aqui, oferece ir só a pé
+	ganhoMinimo     = 5 * 60 // s: uma condução a mais só se chegar isso antes
 	tamanhoCelula   = 0.005
 	infinito        = int32(math.MaxInt32)
 )
@@ -346,8 +347,44 @@ func (p *Planejador) Planejar(origem, destino Coordenada, momento time.Time) ([]
 		op := p.montar(k, f.parada, f.chegada, chegada, rotulos, saidaPorParada[f.parada], origem, destino, dia, t0)
 		opcoes = append(opcoes, op)
 	}
+	opcoes = enxugar(opcoes)
 	sort.SliceStable(opcoes, func(i, j int) bool { return opcoes[i].Chegada.Before(opcoes[j].Chegada) })
 	return opcoes, nil
+}
+
+// enxugar tira as opções que ninguém escolheria:
+//   - com mais conduções, mas chegando menos de ganhoMinimo antes de uma
+//     opção com menos conduções (pegar um ônibus por 2 paradas para ganhar
+//     1 minuto no papel não vale: a espera real varia mais que isso);
+//   - muito mais lentas que a mais rápida (mais de 1,5 vez o tempo dela
+//     mais 10 minutos). Ir só a pé fica sempre, porque não depende de horário.
+func enxugar(opcoes []Opcao) []Opcao {
+	porConducoes := append([]Opcao(nil), opcoes...)
+	sort.SliceStable(porConducoes, func(i, j int) bool { return porConducoes[i].Conducoes < porConducoes[j].Conducoes })
+	var valem []Opcao
+	for _, op := range porConducoes {
+		compensa := true
+		for _, menos := range valem {
+			if menos.Conducoes < op.Conducoes && op.Chegada.After(menos.Chegada.Add(-ganhoMinimo*time.Second)) {
+				compensa = false
+				break
+			}
+		}
+		if compensa {
+			valem = append(valem, op)
+		}
+	}
+	maisRapida := math.MaxInt
+	for _, op := range valem {
+		maisRapida = min(maisRapida, op.Minutos)
+	}
+	var fica []Opcao
+	for _, op := range valem {
+		if op.Conducoes == 0 || op.Minutos <= maisRapida*3/2+10 {
+			fica = append(fica, op)
+		}
+	}
+	return fica
 }
 
 // Metros entre dois pontos (haversine).

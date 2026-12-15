@@ -2,6 +2,7 @@ package rota
 
 import (
 	"errors"
+	"fmt"
 	"testing"
 	"time"
 
@@ -121,5 +122,35 @@ func TestViagemDaVesperaDepoisDaMeiaNoite(t *testing.T) {
 	}
 	if !achou {
 		t.Errorf("queria a viagem das 00:10 vinda da terça: %+v", ops)
+	}
+}
+
+func TestEnxugar(t *testing.T) {
+	saida := time.Date(2026, 12, 15, 10, 0, 0, 0, fusoSP)
+	op := func(conducoes, minutos int) Opcao {
+		return Opcao{Saida: saida, Chegada: saida.Add(time.Duration(minutos) * time.Minute), Minutos: minutos, Conducoes: conducoes}
+	}
+	casos := []struct {
+		nome    string
+		entrada []Opcao
+		fica    []int // minutos das opções que sobram, da que tem menos conduções à que tem mais
+	}{
+		// 3 conduções ganhando 1 min das de 2 não compensa; 2 ganhando 8 das de 1 compensa.
+		{"ganho pequeno", []Opcao{op(3, 40), op(2, 41), op(1, 49)}, []int{49, 41}},
+		// 1 condução em 128 min contra 40 min com 2: lenta demais.
+		{"lenta demais", []Opcao{op(2, 40), op(1, 128)}, []int{40}},
+		// Ir a pé fica mesmo sendo lento.
+		{"a pé fica", []Opcao{op(0, 45), op(1, 15)}, []int{45, 15}},
+		// Ônibus que só ganha 3 min de ir a pé sai.
+		{"a pé quase igual", []Opcao{op(0, 30), op(1, 27)}, []int{30}},
+	}
+	for _, c := range casos {
+		var got []int
+		for _, o := range enxugar(c.entrada) {
+			got = append(got, o.Minutos)
+		}
+		if fmt.Sprint(got) != fmt.Sprint(c.fica) {
+			t.Errorf("%s: ficou %v, queria %v", c.nome, got, c.fica)
+		}
 	}
 }

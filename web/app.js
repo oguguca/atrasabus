@@ -992,11 +992,33 @@
   const corTrecho = (t) => t.modo === "onibus" || !t.linha || !t.linha.cor ? TINTA : `#${t.linha.cor}`;
   const NOME_MODO = { onibus: "Ônibus", metro: "Metrô", trem: "Trem", outro: "Condução" };
 
+  // No GTFS da SPTrans o metrô e a CPTM vêm como "METRÔ L4", "CPTM L07",
+  // "METRÔ 15": fica só o número, como nas placas das estações.
+  const numeroTrilho = (codigo) => codigo.replace(/^\s*(METR[ÔO]|CPTM)\s*/i, "").replace(/^L0*/i, "");
+
+  // Texto legível sobre a cor da linha. O GTFS da SPTrans manda texto branco
+  // para todas, inclusive a amarela (Linha 4) e a prata (Linha 15).
+  function corDoTexto(hex) {
+    const n = parseInt(hex, 16);
+    const luz = 0.299 * (n >> 16) + 0.587 * ((n >> 8) & 255) + 0.114 * (n & 255);
+    return luz > 150 ? TINTA : "#ffffff";
+  }
+
   function chipConducao(t) {
     if (t.modo === "onibus") return el("span", { class: "linha" }, t.linha.codigo);
     const fundo = t.linha.cor ? `#${t.linha.cor}` : TINTA;
-    const texto = t.linha.cor_texto ? `#${t.linha.cor_texto}` : "#ffffff";
-    return el("span", { class: "linha linha--trilho", style: `background:${fundo};color:${texto}` }, t.linha.codigo);
+    const texto = t.linha.cor ? corDoTexto(t.linha.cor) : "#ffffff";
+    return el("span", {
+      class: "linha linha--trilho",
+      style: `background:${fundo};color:${texto}`,
+      "aria-label": `Linha ${numeroTrilho(t.linha.codigo)}`,
+    }, numeroTrilho(t.linha.codigo));
+  }
+
+  function tituloConducao(t) {
+    const sentido = nomeProprio(t.linha.destino || t.linha.nome);
+    if (t.modo === "onibus") return `Ônibus, sentido ${sentido}`;
+    return `${NOME_MODO[t.modo] || "Condução"} Linha ${numeroTrilho(t.linha.codigo)}, sentido ${sentido}`;
   }
 
   const minutosEntre = (a, b) => Math.max(1, Math.round((new Date(b) - new Date(a)) / 60000));
@@ -1012,10 +1034,14 @@
 
   function detalheTrecho(t, i, primeiraConducao) {
     if (t.modo === "a_pe") {
+      const min = minutosEntre(t.saida, t.chegada);
+      // Mesmo nome nas duas pontas: baldeação dentro da estação ou do ponto.
+      const texto = t.de.nome === t.para.nome
+        ? `Troque de linha em ${nomeLocal(t.para)} (${min} min a pé)`
+        : `Ande ${min} min (${km(t.metros)}) até ${nomeLocal(t.para)}`;
       return el("li", { class: "trecho trecho--a-pe" },
         el("span", { class: "trecho__marca", "aria-hidden": "true" }),
-        el("div", {},
-          el("p", { class: "trecho__titulo" }, `Ande ${minutosEntre(t.saida, t.chegada)} min (${km(t.metros)}) até ${nomeLocal(t.para)}`)));
+        el("div", {}, el("p", { class: "trecho__titulo" }, texto)));
     }
     const vivo = i === primeiraConducao ? ir.aoVivo.get(ir.escolhida) : null;
     return el("li", { class: "trecho" },
@@ -1023,7 +1049,7 @@
       el("div", {},
         el("p", { class: "trecho__titulo" },
           chipConducao(t), " ",
-          el("span", {}, `${NOME_MODO[t.modo] || "Condução"}${t.linha.nome && t.modo !== "onibus" ? ` ${t.linha.nome}` : ""}, sentido ${nomeProprio(t.linha.destino || t.linha.nome)}`)),
+          el("span", {}, tituloConducao(t))),
         el("p", {}, `Suba em ${nomeLocal(t.de)} às ${horaISO(t.saida)}.`),
         el("p", {}, `Desça em ${nomeLocal(t.para)} às ${horaISO(t.chegada)}, ${plural(t.paradas, "parada", "paradas")} depois.`),
         vivo ? el("p", { class: "trecho__vivo" },
