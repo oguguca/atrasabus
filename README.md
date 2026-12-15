@@ -147,9 +147,8 @@ web/                    site estático (HTML, CSS, JS)
   banco mudar ou um bug de parsing aparecer, dá para reprocessar o histórico.
   A API só informa o "agora"; o que não foi guardado se perde.
 - **Snapshots fora da pasta do projeto e só os últimos 30 dias.** São ~490 MB
-  por dia. Dentro do projeto, que costuma ficar no OneDrive, eles iriam
-  todos para a nuvem e lotariam a cota grátis (5 GB) em ~10 dias. Por isso
-  ficam em `%LOCALAPPDATA%\atrasabus` (no Linux, `~/.cache/atrasabus`; num
+  por dia, grandes demais para ficar junto do código. Por isso ficam em
+  `%LOCALAPPDATA%\atrasabus` (no Linux, `~/.cache/atrasabus`; num
   servidor, defina `COLETOR_DIR`). A cada 6 h o coletor apaga os dias com
   mais de `COLETOR_DIAS` dias (~15 GB no máximo com 30); só mexe em pastas
   com nome de data dentro de `raw`.

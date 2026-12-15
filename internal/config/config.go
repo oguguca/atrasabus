@@ -56,9 +56,8 @@ func Carregar() (Config, error) {
 }
 
 // PastaPadrao é onde os snapshots ficam se COLETOR_DIR não for dada: a pasta
-// de dados locais do usuário (no Windows, %LOCALAPPDATA%\atrasabus). Fora da
-// pasta do projeto, porque o projeto costuma ficar em pasta sincronizada
-// (OneDrive, Dropbox), e ~490 MB por dia lotariam a nuvem.
+// de dados locais do usuário (no Windows, %LOCALAPPDATA%\atrasabus), fora da
+// pasta do projeto: ~490 MB por dia não devem ficar junto do código.
 func PastaPadrao() string {
 	base, err := os.UserCacheDir()
 	if err != nil {

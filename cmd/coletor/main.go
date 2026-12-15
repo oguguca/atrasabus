@@ -6,7 +6,7 @@
 //	SPTRANS_TOKEN      obrigatório: chave do aplicativo no portal da SPTrans
 //	COLETOR_INTERVALO  intervalo entre coletas (padrão 30s)
 //	COLETOR_DIR        pasta dos snapshots (padrão: %LOCALAPPDATA%\atrasabus no
-//	                   Windows; fora do projeto, que costuma estar no OneDrive)
+//	                   Windows, fora da pasta do projeto)
 //	COLETOR_DIAS       quantos dias de snapshots guardar (padrão 30; 0 = nunca apagar)
 //	OLHOVIVO_URL       endereço da API (padrão v2.1 oficial)
 package main
