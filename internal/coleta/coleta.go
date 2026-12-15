@@ -29,6 +29,10 @@ type Config struct {
 	Armazenamento *armazenamento.Arquivo
 	Log           *slog.Logger
 
+	// GuardarACada separa o mapa ao vivo do arquivo: dá para buscar a cada
+	// 10 s e guardar em disco só a cada 30 s. Zero guarda toda coleta.
+	GuardarACada time.Duration
+
 	// AoColetar, se não for nil, é chamada a cada snapshot decodificado.
 	// Roda na goroutine do loop: deve ser rápida e não bloquear.
 	AoColetar func(Snapshot)
@@ -45,13 +49,14 @@ func Rodar(ctx context.Context, cfg Config) error {
 		cfg.Log.Warn("login inicial falhou; seguindo e tentando de novo", "erro", err)
 	}
 
-	cfg.Log.Info("coleta iniciada", "intervalo", cfg.Intervalo)
+	cfg.Log.Info("coleta iniciada", "intervalo", cfg.Intervalo, "guardar_a_cada", cfg.GuardarACada)
 
 	ticker := time.NewTicker(cfg.Intervalo)
 	defer ticker.Stop()
 
+	var guardada time.Time
 	for {
-		rodada(ctx, cfg)
+		rodada(ctx, cfg, &guardada)
 
 		select {
 		case <-ctx.Done():
@@ -62,8 +67,15 @@ func Rodar(ctx context.Context, cfg Config) error {
 	}
 }
 
-// rodada faz uma coleta: busca, salva o bruto, decodifica e avisa.
-func rodada(ctx context.Context, cfg Config) {
+// horaDeGuardar diz se a coleta de agora vai para o disco. A folga de meio
+// intervalo evita pular uma vez quando o relógio atrasa uns milissegundos.
+func horaDeGuardar(ultima, agora time.Time, cada, intervalo time.Duration) bool {
+	return cada <= 0 || ultima.IsZero() || agora.Sub(ultima) >= cada-intervalo/2
+}
+
+// rodada faz uma coleta: busca, salva o bruto (quando é hora), decodifica e
+// avisa. guardada é o horário da última coleta salva em disco.
+func rodada(ctx context.Context, cfg Config, guardada *time.Time) {
 	inicio := time.Now()
 
 	// A rodada inteira, com retentativas, precisa caber no intervalo, senão as
@@ -79,15 +91,19 @@ func rodada(ctx context.Context, cfg Config) {
 		return
 	}
 
-	caminho, err := cfg.Armazenamento.Salvar(inicio, bruto)
-	if err != nil {
-		cfg.Log.Error("falha ao salvar snapshot", "erro", err)
-		// Segue: a API ainda pode servir a posição mais recente.
+	caminho := "(não guardado)"
+	if horaDeGuardar(*guardada, inicio, cfg.GuardarACada, cfg.Intervalo) {
+		if caminho, err = cfg.Armazenamento.Salvar(inicio, bruto); err != nil {
+			cfg.Log.Error("falha ao salvar snapshot", "erro", err)
+			// Segue: a API ainda pode servir a posição mais recente.
+		} else {
+			*guardada = inicio
+		}
 	}
 
 	pos, err := olhovivo.Decodificar(bruto)
 	if err != nil {
-		cfg.Log.Warn("snapshot salvo, mas o JSON não decodificou", "arquivo", caminho, "erro", err)
+		cfg.Log.Warn("o JSON da coleta não decodificou", "arquivo", caminho, "erro", err)
 		return
 	}
 

@@ -6,6 +6,8 @@
 //
 // Configuração por variáveis de ambiente (além das do coletor):
 //
+//	AO_VIVO_INTERVALO  de quanto em quanto tempo buscar a frota para o mapa (padrão 10s);
+//	                   em disco continua indo uma coleta a cada COLETOR_INTERVALO
 //	SERVIDOR_ENDERECO  onde escutar (padrão 127.0.0.1:8080, só esta máquina)
 //	SITE_DIR           pasta do site estático (padrão "web")
 //	GTFS_ARQUIVO       GTFS da SPTrans para calcular rotas (padrão dados/gtfs/gtfs.zip)
@@ -87,7 +89,8 @@ func run(log *slog.Logger) error {
 
 	go func() {
 		erros <- coleta.Rodar(ctx, coleta.Config{
-			Intervalo:     cfg.Intervalo,
+			Intervalo:     min(cfg.AoVivo, cfg.Intervalo),
+			GuardarACada:  cfg.Intervalo,
 			Cliente:       cliente,
 			Armazenamento: armazenamento.NovoArquivo(cfg.Dir),
 			Log:           log,
