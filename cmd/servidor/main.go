@@ -8,6 +8,10 @@
 //
 //	SERVIDOR_ENDERECO  onde escutar (padrão 127.0.0.1:8080, só esta máquina)
 //	SITE_DIR           pasta do site estático (padrão "web")
+//	GTFS_ARQUIVO       GTFS da SPTrans para calcular rotas (padrão dados/gtfs/gtfs.zip)
+//	GEMINI_API_KEY     chave do Gemini; sem ela, as rotas saem sem explicação da IA
+//	GEMINI_MODELO      modelo do Gemini (padrão: o Flash mais novo da chave)
+//	LUGARES_USER_AGENT identificação do programa para o Nominatim
 package main
 
 import (
@@ -17,6 +21,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"syscall"
 	"time"
 
@@ -24,7 +29,11 @@ import (
 	"github.com/oguguca/atrasabus/internal/armazenamento"
 	"github.com/oguguca/atrasabus/internal/coleta"
 	"github.com/oguguca/atrasabus/internal/config"
+	"github.com/oguguca/atrasabus/internal/gtfs"
+	"github.com/oguguca/atrasabus/internal/ia"
+	"github.com/oguguca/atrasabus/internal/lugares"
 	"github.com/oguguca/atrasabus/internal/olhovivo"
+	"github.com/oguguca/atrasabus/internal/rota"
 )
 
 func main() {
@@ -52,6 +61,7 @@ func run(log *slog.Logger) error {
 	}
 
 	servidorAPI := api.Novo(3*cfg.Intervalo, cliente, log)
+	ligarViagem(servidorAPI, log)
 
 	mux := http.NewServeMux()
 	mux.Handle("/api/", servidorAPI.Rotas())
@@ -102,4 +112,40 @@ func run(log *slog.Logger) error {
 	}
 	log.Info("servidor encerrado")
 	return falha
+}
+
+// ligarViagem liga a aba "Para onde vamos": busca de endereços, rotas pelo
+// GTFS (carregado em segundo plano, leva alguns segundos) e IA, se houver chave.
+func ligarViagem(s *api.Servidor, log *slog.Logger) {
+	s.DefinirLugares(lugares.Novo(
+		config.ValorOuPadrao("NOMINATIM_URL", lugares.URLPadrao),
+		config.ValorOuPadrao("LUGARES_USER_AGENT", "transit-route-planner/0.1"),
+	))
+
+	if chave := os.Getenv("GEMINI_API_KEY"); chave != "" {
+		c := ia.Novo(config.ValorOuPadrao("GEMINI_URL", ia.URLPadrao), chave, os.Getenv("GEMINI_MODELO"))
+		s.DefinirIA(c, c.Modelo)
+		log.Info("explicação por IA ligada (Gemini)")
+	} else {
+		log.Info("sem GEMINI_API_KEY: rotas sem explicação da IA")
+	}
+
+	arquivo := config.ValorOuPadrao("GTFS_ARQUIVO", filepath.Join("dados", "gtfs", "gtfs.zip"))
+	go func() {
+		if _, err := os.Stat(arquivo); errors.Is(err, os.ErrNotExist) {
+			s.DefinirSituacaoRotas(api.RotasSemGTFS)
+			log.Warn("sem GTFS: a aba Para onde vamos fica sem rotas", "arquivo", arquivo)
+			return
+		}
+		inicio := time.Now()
+		feed, err := gtfs.Carregar(arquivo)
+		if err != nil {
+			s.DefinirSituacaoRotas(api.RotasErro)
+			log.Error("lendo GTFS", "arquivo", arquivo, "erro", err)
+			return
+		}
+		s.DefinirPlanejador(rota.Novo(feed))
+		log.Info("GTFS carregado", "paradas", len(feed.Paradas), "linhas", len(feed.Linhas),
+			"padroes", len(feed.Padroes), "duracao", time.Since(inicio).Round(time.Millisecond))
+	}()
 }

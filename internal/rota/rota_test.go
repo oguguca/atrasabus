@@ -1,0 +1,125 @@
+package rota
+
+import (
+	"errors"
+	"testing"
+	"time"
+
+	"github.com/oguguca/atrasabus/internal/gtfs"
+)
+
+func planejador(t *testing.T) *Planejador {
+	t.Helper()
+	f, err := gtfs.DeTextos(gtfs.Exemplo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return Novo(f)
+}
+
+var (
+	pontoA  = Coordenada{-23.5500, -46.6400}
+	pontoM3 = Coordenada{-23.5300, -46.6000}
+)
+
+func quando(dia, hora, minuto int) time.Time {
+	return time.Date(2026, 12, dia, hora, minuto, 0, 0, fusoSP)
+}
+
+func TestOnibusBaldeacaoAPeEMetro(t *testing.T) {
+	p := planejador(t)
+	ops, err := p.Planejar(pontoA, pontoM3, quando(16, 6, 45)) // quarta-feira
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(ops) != 1 {
+		t.Fatalf("queria 1 opção, veio %d: %+v", len(ops), ops)
+	}
+	op := ops[0]
+	// Ônibus das 06:50 chega em C às 07:00; a pé até M1 (~100 m) e folga de
+	// troca: perde nada, pega o metrô das 07:05 e chega em M3 às 07:10.
+	if op.Conducoes != 2 || !op.Chegada.Equal(quando(16, 7, 10)) {
+		t.Fatalf("conduções %d, chegada %v", op.Conducoes, op.Chegada)
+	}
+	modos := ""
+	for _, tr := range op.Trechos {
+		modos += tr.Modo + " "
+	}
+	if modos != "onibus a_pe metro " {
+		t.Fatalf("trechos: %s", modos)
+	}
+	bus, metro := op.Trechos[0], op.Trechos[2]
+	if bus.Linha.Codigo != "8000-10" || bus.De.ParadaID != "A" || bus.Para.ParadaID != "C" || bus.Paradas != 2 {
+		t.Errorf("ônibus: %+v", bus)
+	}
+	if !bus.Saida.Equal(quando(16, 6, 50)) {
+		t.Errorf("ônibus sai %v, queria 06:50", bus.Saida)
+	}
+	if metro.Linha.Codigo != "L1" || metro.Linha.Cor != "0455A1" || !metro.Saida.Equal(quando(16, 7, 5)) {
+		t.Errorf("metrô: %+v", metro)
+	}
+	if len(bus.Desenho) != 3 {
+		t.Errorf("desenho do ônibus devia seguir o shape (3 pontos), veio %d", len(bus.Desenho))
+	}
+	if op.CaminhadaM < 90 || op.CaminhadaM > 110 {
+		t.Errorf("caminhada %d m, queria ~100", op.CaminhadaM)
+	}
+}
+
+func TestSemServicoNoFeriado(t *testing.T) {
+	p := planejador(t)
+	ops, err := p.Planejar(pontoA, pontoM3, quando(25, 6, 45)) // Natal: sem serviço U
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(ops) != 0 {
+		t.Errorf("no Natal não há viagem; veio %+v", ops)
+	}
+}
+
+func TestPertoOfereceIrAPe(t *testing.T) {
+	p := planejador(t)
+	ops, err := p.Planejar(pontoA, Coordenada{-23.5500, -46.6350}, quando(16, 8, 0)) // ~510 m
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(ops) == 0 || ops[0].Conducoes != 0 || ops[0].Trechos[0].Modo != "a_pe" {
+		t.Fatalf("queria ir a pé primeiro: %+v", ops)
+	}
+}
+
+func TestForaDaArea(t *testing.T) {
+	p := planejador(t)
+	rio := Coordenada{-22.9068, -43.1729}
+	if _, err := p.Planejar(rio, pontoM3, quando(16, 8, 0)); !errors.Is(err, ErrForaDaArea) {
+		t.Errorf("queria ErrForaDaArea, veio %v", err)
+	}
+}
+
+func TestViagemDaVesperaDepoisDaMeiaNoite(t *testing.T) {
+	ex := map[string]string{}
+	for k, v := range gtfs.Exemplo {
+		ex[k] = v
+	}
+	// Ônibus da noite de terça: sai 23:50 e chega 24:00 (meia-noite de quarta).
+	ex["frequencies.txt"] = "trip_id,start_time,end_time,headway_secs\n8000-10-0,23:50:00,24:30:00,1200\n"
+	f, err := gtfs.DeTextos(ex)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := Novo(f)
+	c := Coordenada{-23.5500, -46.6200}                 // parada C
+	ops, err := p.Planejar(pontoA, c, quando(16, 0, 5)) // quarta, 00:05
+	if err != nil {
+		t.Fatal(err)
+	}
+	var achou bool
+	for _, op := range ops {
+		if op.Conducoes == 1 && op.Trechos[0].Saida.Equal(quando(16, 0, 10)) {
+			achou = true // viagem das 24:10 de terça = 00:10 de quarta
+		}
+	}
+	if !achou {
+		t.Errorf("queria a viagem das 00:10 vinda da terça: %+v", ops)
+	}
+}

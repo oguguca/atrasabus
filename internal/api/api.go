@@ -73,13 +73,14 @@ type Servidor struct {
 	fonte       Fonte
 	paradas     *cache[int, []olhovivo.Parada]
 	previsoes   *cache[int, []byte]
+	viagem      viagem
 	log         *slog.Logger
 }
 
 // Novo cria um Servidor. idadeMaxima é quanto tempo sem coleta nova ainda é
 // considerado saudável (por exemplo, 3 intervalos de coleta).
 func Novo(idadeMaxima time.Duration, fonte Fonte, log *slog.Logger) *Servidor {
-	return &Servidor{
+	s := &Servidor{
 		idadeMaxima: idadeMaxima,
 		fonte:       fonte,
 		// As paradas de uma linha quase nunca mudam; a previsão muda a cada
@@ -88,6 +89,8 @@ func Novo(idadeMaxima time.Duration, fonte Fonte, log *slog.Logger) *Servidor {
 		previsoes: novoCache[int, []byte](20*time.Second, 10*time.Second),
 		log:       log,
 	}
+	s.viagem.iniciar()
+	return s
 }
 
 // Atualizar troca o estado pela coleta nova.
@@ -162,6 +165,7 @@ func (s *Servidor) Rotas() http.Handler {
 	mux.HandleFunc("GET /api/paradas", s.rotaParadas)
 	mux.HandleFunc("GET /api/previsao", s.rotaPrevisao)
 	mux.HandleFunc("GET /api/saude", s.saude)
+	s.rotasViagem(mux)
 	return mux
 }
 
