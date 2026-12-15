@@ -13,6 +13,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -33,6 +34,9 @@ const (
 	maximoResult  = 6
 	validadeCache = 24 * time.Hour
 	intervalo     = 1100 * time.Millisecond
+
+	metrosPorGrau = 111_320.0
+	raioRepetido  = 300.0
 )
 
 // ErrTextoInvalido indica busca vazia ou longa demais.
@@ -165,9 +169,31 @@ func (b *Buscador) pedir(ctx context.Context, texto string) ([]Lugar, error) {
 			continue
 		}
 		nome, endereco := separar(r.Nome, r.DisplayName)
-		lugares = append(lugares, Lugar{Nome: nome, Endereco: endereco, Lat: lat, Lon: lon})
+		l := Lugar{Nome: nome, Endereco: endereco, Lat: lat, Lon: lon}
+		if repetido(lugares, l) {
+			continue
+		}
+		lugares = append(lugares, l)
 	}
 	return lugares, nil
+}
+
+// repetido diz se já há um lugar de mesmo nome a menos de raioRepetido
+// metros. O Nominatim às vezes devolve a estação e o prédio dela como dois
+// resultados iguais na tela.
+func repetido(lugares []Lugar, l Lugar) bool {
+	for _, o := range lugares {
+		if !strings.EqualFold(o.Nome, l.Nome) {
+			continue
+		}
+		// Conta plana: nessa distância a curvatura da Terra não importa.
+		dy := (o.Lat - l.Lat) * metrosPorGrau
+		dx := (o.Lon - l.Lon) * metrosPorGrau * math.Cos(l.Lat*math.Pi/180)
+		if dx*dx+dy*dy < raioRepetido*raioRepetido {
+			return true
+		}
+	}
+	return false
 }
 
 // separar tira do display_name do Nominatim o nome e um endereço curto

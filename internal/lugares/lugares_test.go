@@ -66,6 +66,25 @@ func TestUmPedidoPorSegundo(t *testing.T) {
 	}
 }
 
+func TestRepetido(t *testing.T) {
+	// O Nominatim devolveu a Estação Butantã duas vezes (estação e prédio), a ~40 m.
+	ja := []Lugar{{Nome: "Estação Butantã", Lat: -23.5717, Lon: -46.7081}}
+	casos := []struct {
+		nome string
+		l    Lugar
+		quer bool
+	}{
+		{"mesmo nome, perto", Lugar{Nome: "estação butantã", Lat: -23.5720, Lon: -46.7084}, true},
+		{"mesmo nome, longe", Lugar{Nome: "Estação Butantã", Lat: -23.5800, Lon: -46.7081}, false},
+		{"outro nome, perto", Lugar{Nome: "Shopping Butantã", Lat: -23.5720, Lon: -46.7084}, false},
+	}
+	for _, c := range casos {
+		if got := repetido(ja, c.l); got != c.quer {
+			t.Errorf("%s: repetido = %v, quer %v", c.nome, got, c.quer)
+		}
+	}
+}
+
 func TestTextoInvalido(t *testing.T) {
 	b := Novo("http://nao-usado", "teste/1.0")
 	for _, s := range []string{"", "ab", string(make([]byte, 200))} {
