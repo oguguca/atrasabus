@@ -32,34 +32,67 @@ var (
 	ErrLimite = errors.New("ia: limite de uso do Gemini atingido; tente daqui a pouco")
 	// ErrSemModelo indica que nenhum modelo "flash" está disponível para a chave.
 	ErrSemModelo = errors.New("ia: nenhum modelo Gemini Flash disponível para esta chave")
+	// ErrSobrecarga indica que o Gemini falhou do lado dele (5xx), em geral
+	// por excesso de pedidos naquele modelo. Passa sozinho.
+	ErrSobrecarga = errors.New("ia: o Gemini está sobrecarregado agora")
+	// ErrCortada indica que o Gemini parou antes de terminar o texto (por
+	// exemplo, acabou o limite de tokens). Texto pela metade não é servido.
+	ErrCortada = errors.New("ia: o Gemini parou no meio da resposta")
+
+	errRecusado = errors.New("ia: pedido recusado")
+)
+
+const (
+	// maxTentativas é quantos modelos Gerar tenta antes de desistir.
+	maxTentativas = 3
+	// descanso é por quanto tempo um modelo que falhou vai para o fim da fila.
+	descanso = time.Minute
+	// nivelRaciocinio: os Flash novos "pensam" em nível médio por padrão, o
+	// que demora e gasta o limite de tokens antes do texto. Explicar uma rota
+	// pronta não precisa disso. "low" é o menor nível que todos os Flash aceitam.
+	nivelRaciocinio = "low"
+	// maxTokens cobre o raciocínio e o texto juntos.
+	maxTokens = 2048
 )
 
 // Cliente fala com a API do Gemini.
 type Cliente struct {
-	base   string
-	chave  string
-	http   *http.Client
-	modelo string // vazio: escolhe sozinho na primeira chamada
+	base        string
+	chave       string
+	http        *http.Client
+	fixo        string        // modelo pedido (GEMINI_MODELO); vazio: escolhe sozinho
+	reforcoApos time.Duration // sem resposta até aí, o próximo modelo começa junto
 
-	mu sync.Mutex
+	mu         sync.Mutex
+	lista      []string             // modelos da chave, do preferido ao último
+	usado      string               // último modelo que respondeu
+	cansadoAte map[string]time.Time // modelo que falhou fica no fim da fila até essa hora
+	semNivel   map[string]bool      // modelos que recusaram nivelRaciocinio
 }
 
 // Novo cria o cliente. Com modelo vazio, usa o Gemini Flash mais novo que a
-// chave puder usar (os nomes mudam com frequência; assim não quebra).
+// chave puder usar (os nomes mudam com frequência; assim não quebra) e, se
+// ele estiver sobrecarregado, o próximo.
 func Novo(base, chave, modelo string) *Cliente {
 	return &Cliente{
-		base:   strings.TrimRight(base, "/"),
-		chave:  chave,
-		modelo: strings.TrimPrefix(modelo, "models/"),
-		http:   &http.Client{Timeout: 40 * time.Second},
+		base:        strings.TrimRight(base, "/"),
+		chave:       chave,
+		fixo:        strings.TrimPrefix(modelo, "models/"),
+		reforcoApos: 6 * time.Second,
+		http:        &http.Client{Timeout: 40 * time.Second},
+		cansadoAte:  make(map[string]time.Time),
+		semNivel:    make(map[string]bool),
 	}
 }
 
-// Modelo devolve o modelo em uso (vazio antes da primeira chamada).
+// Modelo devolve o último modelo que respondeu (antes disso, o fixo ou vazio).
 func (c *Cliente) Modelo() string {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	return c.modelo
+	if c.usado != "" {
+		return c.usado
+	}
+	return c.fixo
 }
 
 func (c *Cliente) pedir(ctx context.Context, metodo, rota string, corpo any, resposta any) error {
@@ -94,9 +127,12 @@ func (c *Cliente) pedir(ctx context.Context, metodo, rota string, corpo any, res
 		if bytes.Contains(b, []byte("API_KEY_INVALID")) || bytes.Contains(b, []byte("API key not valid")) {
 			return ErrChave
 		}
-		return fmt.Errorf("ia: pedido recusado (400): %s", resumo(b))
+		return fmt.Errorf("%w (400): %s", errRecusado, resumo(b))
 	case resp.StatusCode == http.StatusTooManyRequests:
 		return ErrLimite
+	case resp.StatusCode >= 500:
+		b, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+		return fmt.Errorf("%w (%d): %s", ErrSobrecarga, resp.StatusCode, resumo(b))
 	case resp.StatusCode != http.StatusOK:
 		b, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
 		return fmt.Errorf("ia: Gemini respondeu %d: %s", resp.StatusCode, resumo(b))
@@ -114,14 +150,37 @@ func resumo(b []byte) string {
 
 var nomeFlash = regexp.MustCompile(`^gemini-(\d+(?:\.\d+)?)-flash(-lite)?$`)
 
-// escolherModelo lista os modelos da chave e fica com o Flash estável mais
-// novo (sem "preview", "exp" etc.); se não houver, o Flash-Lite mais novo.
-func (c *Cliente) escolherModelo(ctx context.Context) (string, error) {
+// modelos devolve os modelos a tentar, do preferido ao último: o Flash
+// estável mais novo (sem "preview", "exp" etc.), os Flash mais antigos e por
+// fim os Flash-Lite. A lista é pedida ao Gemini uma vez só. Quem falhou no
+// último minuto vai para o fim.
+func (c *Cliente) modelos(ctx context.Context) ([]string, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if c.modelo != "" {
-		return c.modelo, nil
+	if c.fixo != "" {
+		return []string{c.fixo}, nil
 	}
+	if c.lista == nil {
+		lista, err := c.listarFlash(ctx)
+		if err != nil {
+			return nil, err
+		}
+		c.lista = lista
+	}
+	agora := time.Now()
+	var prontos, cansados []string
+	for _, m := range c.lista {
+		if agora.Before(c.cansadoAte[m]) {
+			cansados = append(cansados, m)
+		} else {
+			prontos = append(prontos, m)
+		}
+	}
+	return append(prontos, cansados...), nil
+}
+
+// listarFlash pede ao Gemini os modelos Flash que a chave pode usar.
+func (c *Cliente) listarFlash(ctx context.Context) ([]string, error) {
 	var lista struct {
 		Modelos []struct {
 			Nome    string   `json:"name"`
@@ -129,7 +188,7 @@ func (c *Cliente) escolherModelo(ctx context.Context) (string, error) {
 		} `json:"models"`
 	}
 	if err := c.pedir(ctx, http.MethodGet, "/models?pageSize=1000", nil, &lista); err != nil {
-		return "", err
+		return nil, err
 	}
 	type candidato struct {
 		nome   string
@@ -147,7 +206,7 @@ func (c *Cliente) escolherModelo(ctx context.Context) (string, error) {
 		cs = append(cs, candidato{nome, v, g[2] != ""})
 	}
 	if len(cs) == 0 {
-		return "", ErrSemModelo
+		return nil, ErrSemModelo
 	}
 	sort.Slice(cs, func(i, j int) bool {
 		if cs[i].lite != cs[j].lite {
@@ -155,8 +214,11 @@ func (c *Cliente) escolherModelo(ctx context.Context) (string, error) {
 		}
 		return cs[i].versao > cs[j].versao
 	})
-	c.modelo = cs[0].nome
-	return c.modelo, nil
+	nomes := make([]string, len(cs))
+	for i, m := range cs {
+		nomes[i] = m.nome
+	}
+	return nomes, nil
 }
 
 func contem(xs []string, x string) bool {
@@ -169,11 +231,95 @@ func contem(xs []string, x string) bool {
 }
 
 // Gerar manda instrução e pedido e devolve o texto da resposta.
+//
+// Começa pelo modelo preferido. Se ele falhar (sobrecarga, cota, texto
+// cortado...), passa na hora para o próximo; se só demorar, depois de
+// reforcoApos o próximo começa junto e vale a primeira resposta boa. Assim um
+// modelo travado não gasta todo o tempo de quem espera.
 func (c *Cliente) Gerar(ctx context.Context, instrucao, pedido string) (string, error) {
-	modelo, err := c.escolherModelo(ctx)
+	modelos, err := c.modelos(ctx)
 	if err != nil {
 		return "", err
 	}
+	if len(modelos) > maxTentativas {
+		modelos = modelos[:maxTentativas]
+	}
+	ctx, cancelar := context.WithCancel(ctx)
+	defer cancelar() // quem ainda estiver esperando desiste
+
+	type resultado struct {
+		modelo, texto string
+		err           error
+	}
+	respostas := make(chan resultado, len(modelos))
+	proximo, emCurso := 0, 0
+	iniciar := func() bool {
+		if proximo == len(modelos) {
+			return false
+		}
+		m := modelos[proximo]
+		proximo++
+		emCurso++
+		go func() {
+			texto, err := c.tentar(ctx, m, instrucao, pedido)
+			respostas <- resultado{m, texto, err}
+		}()
+		return true
+	}
+	iniciar()
+	reforco := time.NewTimer(c.reforcoApos)
+	defer reforco.Stop()
+
+	var erros []error
+	for emCurso > 0 {
+		select {
+		case r := <-respostas:
+			emCurso--
+			if r.err == nil {
+				c.mu.Lock()
+				c.usado = r.modelo
+				c.mu.Unlock()
+				return r.texto, nil
+			}
+			erros = append(erros, fmt.Errorf("%s: %w", r.modelo, r.err))
+			// Chave recusada vale para todos os modelos; tempo esgotado, idem.
+			if errors.Is(r.err, ErrChave) || ctx.Err() != nil {
+				return "", errors.Join(erros...)
+			}
+			c.mu.Lock()
+			c.cansadoAte[r.modelo] = time.Now().Add(descanso)
+			c.mu.Unlock()
+			iniciar()
+		case <-reforco.C:
+			if iniciar() {
+				reforco.Reset(c.reforcoApos)
+			}
+		}
+	}
+	return "", errors.Join(erros...)
+}
+
+// tentar pede a um modelo com pouco raciocínio. Se o modelo não aceitar o
+// nível de raciocínio, pede de novo sem ele e lembra disso.
+func (c *Cliente) tentar(ctx context.Context, modelo, instrucao, pedido string) (string, error) {
+	c.mu.Lock()
+	nivel := nivelRaciocinio
+	if c.semNivel[modelo] {
+		nivel = ""
+	}
+	c.mu.Unlock()
+	texto, err := c.gerarCom(ctx, modelo, instrucao, pedido, nivel)
+	if nivel != "" && errors.Is(err, errRecusado) && strings.Contains(strings.ToLower(err.Error()), "think") {
+		c.mu.Lock()
+		c.semNivel[modelo] = true
+		c.mu.Unlock()
+		return c.gerarCom(ctx, modelo, instrucao, pedido, "")
+	}
+	return texto, err
+}
+
+// gerarCom faz um pedido a um modelo. nivel vazio: sem thinkingConfig.
+func (c *Cliente) gerarCom(ctx context.Context, modelo, instrucao, pedido, nivel string) (string, error) {
 	type parte struct {
 		Texto string `json:"text"`
 	}
@@ -181,16 +327,24 @@ func (c *Cliente) Gerar(ctx context.Context, instrucao, pedido string) (string, 
 		Papel  string  `json:"role,omitempty"`
 		Partes []parte `json:"parts"`
 	}
+	config := map[string]any{"temperature": 0.2, "maxOutputTokens": maxTokens}
+	if nivel != "" {
+		config["thinkingConfig"] = map[string]string{"thinkingLevel": nivel}
+	}
 	corpo := map[string]any{
 		"systemInstruction": conteudo{Partes: []parte{{instrucao}}},
 		"contents":          []conteudo{{Papel: "user", Partes: []parte{{pedido}}}},
-		"generationConfig":  map[string]any{"temperature": 0.2, "maxOutputTokens": 800},
+		"generationConfig":  config,
 	}
 	var resp struct {
 		Candidatos []struct {
 			Conteudo conteudo `json:"content"`
 			Motivo   string   `json:"finishReason"`
 		} `json:"candidates"`
+		Uso struct {
+			Resposta   int `json:"candidatesTokenCount"`
+			Raciocinio int `json:"thoughtsTokenCount"`
+		} `json:"usageMetadata"`
 	}
 	if err := c.pedir(ctx, http.MethodPost, "/models/"+modelo+":generateContent", corpo, &resp); err != nil {
 		return "", err
@@ -203,8 +357,13 @@ func (c *Cliente) Gerar(ctx context.Context, instrucao, pedido string) (string, 
 		b.WriteString(p.Texto)
 	}
 	texto := strings.TrimSpace(b.String())
+	motivo := resp.Candidatos[0].Motivo
+	if motivo != "STOP" {
+		return "", fmt.Errorf("%w (%s; %d tokens de texto, %d de raciocínio)",
+			ErrCortada, motivo, resp.Uso.Resposta, resp.Uso.Raciocinio)
+	}
 	if texto == "" {
-		return "", fmt.Errorf("ia: resposta vazia (%s)", resp.Candidatos[0].Motivo)
+		return "", errors.New("ia: resposta vazia")
 	}
 	return texto, nil
 }

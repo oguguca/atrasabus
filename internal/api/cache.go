@@ -12,6 +12,7 @@ import (
 type cache[K comparable, V any] struct {
 	validade     time.Duration // quanto um valor bom fica guardado
 	validadeErro time.Duration // quanto um erro fica guardado (evita martelar a API)
+	prazo        time.Duration // quanto buscar pode demorar
 
 	mu       sync.Mutex
 	entradas map[K]entrada[V]
@@ -38,6 +39,7 @@ func novoCache[K comparable, V any](validade, validadeErro time.Duration) *cache
 	return &cache[K, V]{
 		validade:     validade,
 		validadeErro: validadeErro,
+		prazo:        20 * time.Second,
 		entradas:     make(map[K]entrada[V]),
 		emCurso:      make(map[K]*pedido[V]),
 		agora:        time.Now,
@@ -71,7 +73,7 @@ func (c *cache[K, V]) pegar(ctx context.Context, chave K, buscar func(context.Co
 }
 
 func (c *cache[K, V]) executar(chave K, p *pedido[V], buscar func(context.Context) (V, error)) {
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), c.prazo)
 	defer cancel()
 	p.valor, p.err = buscar(ctx)
 

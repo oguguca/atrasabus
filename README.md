@@ -208,6 +208,11 @@ web/                    site estático (HTML, CSS, JS)
   conduções, até 1 km a pé na ponta, até 400 m de baldeação a pé) e manda
   para o Gemini só os passos. Se o texto citar uma linha que não está na rota,
   o servidor joga o texto fora e mostra um erro.
+- **IA com reserva e sem texto pela metade.** O servidor pede pouco
+  raciocínio ao Gemini (o padrão gastava o limite de tokens e cortava o
+  texto no meio). Se o modelo mais novo estiver sobrecarregado, tenta o
+  próximo na hora; se só estiver lento, depois de 6 s o próximo começa junto
+  e vale a primeira resposta. Texto cortado nunca aparece.
 - **Busca de lugares com respeito ao Nominatim.** No máximo 1 pedido por
   segundo, resultados guardados por 24 h e busca limitada à Grande São Paulo.
 - **Resposta completa comprimida uma vez por coleta.** Cerca de 7.600 ônibus
@@ -234,6 +239,7 @@ web/                    site estático (HTML, CSS, JS)
 | Abrir o site até pedir os ônibus (cache cheio) | 0,4 s (antes 3,2 s) |
 | Ônibus com GPS mais de 5 min atrás na resposta da SPTrans | ~14 (o pior, 3 h) |
 | Reler 15 min do disco ao reiniciar       | 29 snapshots em 0,85 s |
+| Explicação da IA (Gemini com alta demanda, dez/2026) | ~21 s; 2 de 3 dentro do limite de 28 s |
 
 `lt0` e `lt1` de `/Posicao` não trocam com o sentido: `lt0` é sempre o terminal
 principal e `lt1` o secundário. Olhando para que lado os ônibus andam, o

@@ -63,8 +63,14 @@ func (s *Servidor) DefinirIA(g ia.Gerador, modelo func() string) {
 	s.viagem.modelo = modelo
 }
 
+// prazoIA é quanto a explicação pode demorar. Fica abaixo do WriteTimeout
+// do servidor (30 s). Se a pessoa desistir antes, a resposta que chegar
+// depois fica no cache para o próximo clique.
+const prazoIA = 28 * time.Second
+
 func (v *viagem) iniciar() {
 	v.explicacoes = novoCache[string, string](10*time.Minute, 0)
+	v.explicacoes.prazo = prazoIA
 	v.limite.porMinuto = 8
 	v.situacao.Store(RotasCarregando)
 	v.agora = time.Now
@@ -204,8 +210,9 @@ func (s *Servidor) rotaExplicar(w http.ResponseWriter, r *http.Request) {
 	soma := sha256.Sum256(bruto)
 	chave := hex.EncodeToString(soma[:])
 
-	ctx, cancel := context.WithTimeout(r.Context(), 25*time.Second)
+	ctx, cancel := context.WithTimeout(r.Context(), prazoIA)
 	defer cancel()
+	inicio := time.Now()
 	texto, err := s.viagem.explicacoes.pegar(ctx, chave, func(c context.Context) (string, error) {
 		if !s.viagem.limite.permitir() {
 			return "", ia.ErrLimite
@@ -218,6 +225,7 @@ func (s *Servidor) rotaExplicar(w http.ResponseWriter, r *http.Request) {
 		if s.viagem.modelo != nil {
 			modelo = s.viagem.modelo()
 		}
+		s.log.Info("explicação da rota", "modelo", modelo, "duracao", time.Since(inicio).Round(time.Millisecond))
 		responderJSON(w, r, http.StatusOK, map[string]string{"texto": texto, "modelo": modelo})
 	case errors.Is(err, ia.ErrInventou):
 		s.log.Warn("explicação descartada", "erro", err)
@@ -227,7 +235,11 @@ func (s *Servidor) rotaExplicar(w http.ResponseWriter, r *http.Request) {
 	case errors.Is(err, ia.ErrChave):
 		s.log.Error("chave do Gemini recusada")
 		erroJSON(w, r, http.StatusServiceUnavailable, "chave", "A chave da IA foi recusada pelo Google.")
+	case errors.Is(err, ia.ErrSobrecarga):
+		s.log.Warn("explicação da rota", "erro", err)
+		erroJSON(w, r, http.StatusServiceUnavailable, "sobrecarga", "A IA do Google está sobrecarregada agora. Tente de novo daqui a pouco.")
 	case errors.Is(err, context.DeadlineExceeded):
+		s.log.Warn("explicação da rota", "erro", err)
 		erroJSON(w, r, http.StatusGatewayTimeout, "demorou", "A IA demorou demais para responder.")
 	default:
 		s.log.Warn("explicação da rota", "erro", err)
