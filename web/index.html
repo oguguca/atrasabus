@@ -7,8 +7,11 @@
   <meta name="description" content="Os ônibus de São Paulo agora, com os dados ao vivo da SPTrans: quais passam perto de você, quando chegam e quais estão andando grudados.">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="preconnect" href="https://tiles.openfreemap.org" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Archivo:wdth,wght@62..125,400..800&display=swap" rel="stylesheet">
-  <link href="https://unpkg.com/maplibre-gl@5/dist/maplibre-gl.css" rel="stylesheet">
+  <!-- Versão exata: "@5" passa por um redirecionamento que o navegador só
+       guarda por 60 s; a versão exata fica em cache por 1 ano. -->
+  <link href="https://unpkg.com/maplibre-gl@5.24.2/dist/maplibre-gl.css" rel="stylesheet">
   <link href="estilo.css" rel="stylesheet">
 </head>
 <body>
@@ -72,7 +75,7 @@
     <p class="rodape" id="rodape">Buscando os dados da SPTrans…</p>
   </aside>
 
-  <script src="https://unpkg.com/maplibre-gl@5/dist/maplibre-gl.js"></script>
+  <script src="https://unpkg.com/maplibre-gl@5.24.2/dist/maplibre-gl.js"></script>
   <script src="app.js"></script>
 </body>
 </html>

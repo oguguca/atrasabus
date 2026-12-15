@@ -185,7 +185,10 @@
     mapa.setPaintProperty("onibus", "circle-stroke-opacity", apagar ? 0.4 : 1);
   }
 
-  mapa.on("load", () => {
+  // "style.load" chega assim que o estilo do mapa é lido, antes dos quadros
+  // de rua. Esperar o "load" (mapa todo desenhado) atrasava os ônibus em
+  // ~1,5 s na abertura.
+  mapa.once("style.load", () => {
     mapa.addSource("onibus", { type: "geojson", data: colecao([]) });
     mapa.addSource("paradas", { type: "geojson", data: geoParadas() });
     mapa.addSource("voce", { type: "geojson", data: geoVoce() });
@@ -1216,7 +1219,20 @@
   function aCada(ms, f) {
     setInterval(() => { if (!document.hidden) f(); }, ms);
   }
-  aCada(15000, buscarFrota);
+
+  // O servidor avisa cada coleta nova (a cada ~10 s) e os ônibus andam na
+  // hora. Se o aviso cair, o navegador reconecta sozinho e, enquanto isso,
+  // o site volta a perguntar a cada 15 s.
+  const avisos = "EventSource" in window ? new EventSource("/api/eventos") : null;
+  let ultimaColetaAvisada = "";
+  if (avisos) {
+    avisos.addEventListener("coleta", (e) => {
+      if (e.data === ultimaColetaAvisada) return;
+      ultimaColetaAvisada = e.data;
+      if (!document.hidden) buscarFrota();
+    });
+  }
+  aCada(15000, () => { if (!avisos || avisos.readyState !== EventSource.OPEN) buscarFrota(); });
   aCada(30000, buscarGrudados);
   aCada(30000, () => {
     if (estado.situacaoParadas !== "ok") buscarParadas();

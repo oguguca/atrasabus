@@ -21,7 +21,7 @@ Site (`web/`). Só mostra dado real da SPTrans; o que não existe não aparece:
 
 - [x] Parte da localização do usuário (sem permissão ou fora de SP, mostra a
   região da Sé e explica o motivo)
-- [x] Mapa com a posição de cada ônibus, atualizada a cada 15 s
+- [x] Mapa com a posição de cada ônibus, atualizada a cada 10 s (o servidor avisa o site)
 - [x] Paradas perto de você com a previsão de chegada da SPTrans, e aviso
   quando dois ônibus da mesma linha vêm juntos
 - [x] Linhas rodando perto agora; tela da linha com os ônibus dela no mapa
@@ -56,6 +56,7 @@ go run ./cmd/servidor
 | `GET /api/previsao?parada=codigo` | previsão de chegada da SPTrans, com os minutos calculados |
 | `GET /api/comboios` | grupos de ônibus da mesma linha andando grudados agora |
 | `GET /api/saude` | hora e idade da última coleta (503 se velha) |
+| `GET /api/eventos` | aviso (Server-Sent Events) a cada coleta nova, com o horário dela |
 | `GET /api/viagem/estado` | se as rotas (GTFS), a busca de lugares e a IA estão prontas |
 | `GET /api/lugares?q=texto` | lugares na Grande São Paulo com esse nome ou endereço |
 | `GET /api/rota?de=lat,lon&para=lat,lon` | opções de viagem saindo agora, pela tabela oficial |
@@ -71,6 +72,7 @@ ao mesmo tempo viram uma chamada só à SPTrans.
 | Variável            | Padrão           | Descrição                        |
 |---------------------|------------------|----------------------------------|
 | `SERVIDOR_ENDERECO` | `127.0.0.1:8080` | onde o servidor escuta           |
+| `AO_VIVO_INTERVALO` | `10s`            | de quanto em quanto tempo o mapa recebe posições novas (em disco continua `COLETOR_INTERVALO`) |
 | `SITE_DIR`          | `web`            | pasta dos arquivos do site       |
 | `GTFS_ARQUIVO`      | `dados/gtfs/gtfs.zip` | linhas e horários oficiais (GTFS) |
 | `GEMINI_API_KEY`    | (opcional)       | chave da IA; sem ela, rotas sem explicação |
@@ -143,9 +145,19 @@ web/                    site estático (HTML, CSS, JS)
   URL antes de ir para o log.
 - **Falha numa rodada não derruba o coletor.** Só token recusado na partida é
   fatal, porque é erro de configuração e insistir não resolve.
-- **Coleta a cada 30 s.** Medido nos dados reais: cada ônibus manda posição
-  mais ou menos a cada 40 s, então 30 s não perde nenhuma. Coletar mais
-  rápido só repetiria dados.
+- **Mapa a cada 10 s, disco a cada 30 s.** Medido nos dados reais: cada
+  ônibus manda posição a cada ~45 s, mas cada um num horário, então a cada
+  10 s chega posição nova de uns 20% da frota. Para o arquivo, 30 s já não
+  perde nenhuma posição; para o mapa, esperar 30 s deixava o ônibus até 30 s
+  mais atrasado do que a SPTrans já entrega. Por isso o servidor busca a cada
+  10 s e só guarda em disco a cada 30 s.
+- **O servidor avisa o site, em vez de o site perguntar.** `/api/eventos`
+  (Server-Sent Events) manda um aviso a cada coleta nova e o site busca as
+  posições na hora. Perguntando a cada 15 s, a posição podia chegar 15 s
+  depois de pronta. Se o aviso cair, o site volta a perguntar a cada 15 s.
+- **Nada de "adivinhar" para onde o ônibus foi.** Entre uma posição e outra o
+  ônibus fica parado no mapa: mover pelo trajeto seria mostrar um lugar onde
+  ele talvez não esteja.
 - **Coleta e API no mesmo processo, por enquanto.** Sem banco nem Redis ainda,
   a última coleta fica em memória e a API lê dela direto. Quando o banco
   existir, os dois se separam.
@@ -182,6 +194,10 @@ web/                    site estático (HTML, CSS, JS)
 | GTFS da SPTrans (dez/2026)               | 22.256 paradas, 1.367 linhas (9 de metrô, 7 da CPTM) |
 | Carregar o GTFS ao ligar o servidor      | 2,4 s, ~163 MB de memória |
 | Calcular uma rota                        | 2 a 17 ms       |
+| Idade da posição quando a SPTrans entrega | mediana 23 s, 90% até 42 s |
+| Ônibus com posição nova a cada 10 s      | ~20%            |
+| Aviso de coleta nova chegando ao site    | 1 a 2 s depois do início da coleta |
+| Abrir o site até pedir os ônibus (cache cheio) | 0,4 s (antes 3,2 s) |
 
 `lt0` e `lt1` de `/Posicao` não trocam com o sentido: `lt0` é sempre o terminal
 principal e `lt1` o secundário. Olhando para que lado os ônibus andam, o
