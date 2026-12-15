@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <title>Observatório do Ônibus SP</title>
-  <meta name="description" content="Os ônibus perto de você agora, quando chegam de verdade e quais linhas de São Paulo mais deixam a gente esperando.">
+  <meta name="description" content="Os ônibus de São Paulo agora, com os dados ao vivo da SPTrans: quais passam perto de você, quando chegam e quais estão andando grudados.">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Archivo:wdth,wght@62..125,400..800&display=swap" rel="stylesheet">
@@ -31,6 +31,10 @@
       <p id="relogio" class="relogio"></p>
       <p id="perto-real" class="perto-real"></p>
       <ol id="paradas" class="paradas"></ol>
+      <section class="bloco" aria-labelledby="t-linhas-perto" id="bloco-linhas-perto" hidden>
+        <h2 id="t-linhas-perto">Rodando perto agora</h2>
+        <ul id="linhas-perto" class="linhas-perto"></ul>
+      </section>
     </section>
 
     <section id="vista-linha" class="vista" aria-labelledby="titulo-linha" hidden>
@@ -42,33 +46,17 @@
       <h1 id="titulo-cidade" class="vista__titulo">São Paulo agora</h1>
       <p id="frota-agora" class="frota-agora"></p>
 
-      <section class="bloco" aria-labelledby="t-ranking">
-        <h2 id="t-ranking">Linhas que mais fazem esperar</h2>
-        <p class="bloco__nota">Faixa da menor à maior espera de hoje; o traço é a espera típica e o tracejado, o que a linha promete.</p>
-        <div id="ranking"></div>
-        <details class="tabela"><summary>Ver em tabela</summary><div id="tabela-linhas"></div></details>
-      </section>
-
       <section class="bloco" aria-labelledby="t-comboios">
-        <h2 id="t-comboios">Andando grudados</h2>
+        <h2 id="t-comboios">Andando grudados agora</h2>
+        <p class="bloco__nota">Ônibus da mesma linha e do mesmo sentido a menos de 300 m um do outro há pelo menos 1 minuto, todos rodando. Quando eles vêm colados, quem chega no ponto depois espera em dobro.</p>
         <ul id="comboios" class="comboios"></ul>
-      </section>
-
-      <section class="bloco" aria-labelledby="t-regioes">
-        <h2 id="t-regioes">Por região</h2>
-        <p class="bloco__nota">Quanto, em média, a espera mais longa do dia passou do prometido.</p>
-        <ul id="regioes" class="regioes"></ul>
-        <details class="tabela"><summary>Ver em tabela</summary><div id="tabela-regioes"></div></details>
       </section>
     </section>
 
-    <p class="rodape">Dados simulados até a coleta da SPTrans começar. Sua localização não sai do seu aparelho.</p>
+    <p class="rodape" id="rodape">Buscando os dados da SPTrans…</p>
   </aside>
 
-  <div class="dica" id="dica" role="tooltip" hidden></div>
-
   <script src="https://unpkg.com/maplibre-gl@5/dist/maplibre-gl.js"></script>
-  <script src="dados-simulados.js"></script>
   <script src="app.js"></script>
 </body>
 </html>
