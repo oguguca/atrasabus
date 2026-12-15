@@ -172,6 +172,19 @@
 
   const voar = (opcoes) => mapa.flyTo({ ...opcoes, duration: menosMovimento ? 0 : 1100 });
 
+  const OPACIDADE_ONIBUS = ["interpolate", ["linear"], ["get", "idade"], 90, 1, 240, 0.35];
+
+  // Com uma rota no mapa, pontos e ônibus continuam lá (são reais), mas
+  // apagados, para a rota ler primeiro.
+  function apagarFundo(apagar) {
+    if (!mapa.getLayer("paradas")) return;
+    const fundo = apagar ? 0.3 : 1;
+    mapa.setPaintProperty("paradas", "circle-opacity", fundo);
+    mapa.setPaintProperty("paradas", "circle-stroke-opacity", fundo);
+    mapa.setPaintProperty("onibus", "circle-opacity", apagar ? ["*", 0.4, OPACIDADE_ONIBUS] : OPACIDADE_ONIBUS);
+    mapa.setPaintProperty("onibus", "circle-stroke-opacity", apagar ? 0.4 : 1);
+  }
+
   mapa.on("load", () => {
     mapa.addSource("onibus", { type: "geojson", data: colecao([]) });
     mapa.addSource("paradas", { type: "geojson", data: geoParadas() });
@@ -233,7 +246,7 @@
         "circle-stroke-color": ["case", ["get", "grudado"], AMBAR, "#ffffff"],
         "circle-stroke-width": ["interpolate", ["linear"], ["zoom"], 9, ["case", ["get", "grudado"], 1.5, 0.5], 15, ["case", ["get", "grudado"], 3.5, 1.5]],
         // Posição velha (o ônibus parou de mandar GPS) fica mais apagada.
-        "circle-opacity": ["interpolate", ["linear"], ["get", "idade"], 90, 1, 240, 0.35],
+        "circle-opacity": OPACIDADE_ONIBUS,
       },
     });
     mapa.addLayer({
@@ -1141,6 +1154,7 @@
 
   function limparRotaNoMapa() {
     atualizarFonte("rota", colecao([]));
+    apagarFundo(false);
   }
 
   function desenharRota(enquadrar) {
@@ -1153,6 +1167,7 @@
     }));
     feats.push(ponto([ir.destino.lon, ir.destino.lat], { destino: true }));
     atualizarFonte("rota", colecao(feats));
+    apagarFundo(true);
     if (!enquadrar) return;
     const pts = op.trechos.flatMap((t) => t.desenho);
     const limites = pts.reduce((b, p) => b.extend(p), new maplibregl.LngLatBounds(pts[0], pts[0]));

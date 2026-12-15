@@ -179,8 +179,14 @@ web/                    site estático (HTML, CSS, JS)
 | Disco por dia, coletando a cada 30 s     | ~490 MB         |
 | Intervalo típico entre posições de um ônibus | ~40 s       |
 | Posições num ponto que outro ônibus também usa (1 h) | 73%     |
+| GTFS da SPTrans (dez/2026)               | 22.256 paradas, 1.367 linhas (9 de metrô, 7 da CPTM) |
+| Carregar o GTFS ao ligar o servidor      | 2,4 s, ~163 MB de memória |
+| Calcular uma rota                        | 2 a 17 ms       |
 
 `lt0` e `lt1` de `/Posicao` não trocam com o sentido: `lt0` é sempre o terminal
 principal e `lt1` o secundário. Olhando para que lado os ônibus andam, o
 sentido 1 vai para `lt0` e o sentido 2 para `lt1` (conferido em 875A, 6200,
 6403, 8000 e 8705).
+
+O `stop_id` do GTFS é o mesmo código de parada (`cp`) do Olho Vivo. Por isso a
+rota pode mostrar a previsão ao vivo do primeiro ônibus sem tabela de conversão.

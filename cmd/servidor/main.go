@@ -65,7 +65,7 @@ func run(log *slog.Logger) error {
 
 	mux := http.NewServeMux()
 	mux.Handle("/api/", servidorAPI.Rotas())
-	mux.Handle("/", http.FileServer(http.Dir(siteDir)))
+	mux.Handle("/", semCacheVelho(http.FileServer(http.Dir(siteDir))))
 
 	srv := &http.Server{
 		Addr:              endereco,
@@ -112,6 +112,16 @@ func run(log *slog.Logger) error {
 	}
 	log.Info("servidor encerrado")
 	return falha
+}
+
+// semCacheVelho manda o navegador conferir o site a cada visita. Sem isso ele
+// guarda app.js por conta própria e, depois de uma mudança, roda a versão
+// velha. Arquivo igual volta como 304 (sem corpo), então custa pouco.
+func semCacheVelho(h http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "no-cache")
+		h.ServeHTTP(w, r)
+	})
 }
 
 // ligarViagem liga a aba "Para onde vamos": busca de endereços, rotas pelo
