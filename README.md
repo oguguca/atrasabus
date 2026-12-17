@@ -124,6 +124,21 @@ Testes (usam um servidor falso, não precisam de chave):
 go test ./...
 ```
 
+## Publicando numa máquina Linux
+
+Numa máquina Ubuntu (ARM ou x86, 1 GB de memória basta: o servidor usa ~220 MB),
+com acesso por SSH e o GTFS já em `dados\gtfs\gtfs.zip`:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File implantar\enviar.ps1 -Maquina IP -Chave C:\caminho\chave.key
+```
+
+O script compila, envia e instala como serviço (liga junto com a máquina e
+volta sozinho se cair). O https sai pelo Tailscale Funnel; na primeira vez ele
+mostra um link para entrar na conta. O mesmo comando publica versões novas.
+As chaves saem das variáveis de ambiente e ficam em `/etc/atrasabus/env`, que só o
+root lê. Nenhuma porta precisa ser aberta além da do SSH.
+
 ## Estrutura
 
 ```
@@ -139,6 +154,7 @@ internal/ia/            cliente do Gemini e conferência do texto da IA
 internal/olhovivo/      cliente HTTP da API e tipos do JSON
 internal/armazenamento/ gravação atômica e leitura dos snapshots brutos
 internal/retry/         retentativa com backoff exponencial
+implantar/              scripts para publicar numa máquina Linux
 web/                    site estático (HTML, CSS, JS)
 ```
 
