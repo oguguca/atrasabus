@@ -13,6 +13,7 @@
   const RAIO_PARADAS = 600;   // metros: paradas listadas em "Perto de você"
   const RAIO_PERTO = 1000;    // metros: ônibus contados como "perto"
   const MAX_PARADAS = 5;
+  const ZOOM_PARADAS = 15;    // daqui para perto, o mapa mostra todas as paradas da tela
   const TINTA = "#172026";
   const AMBAR = "#e8890c";    // anel dos ônibus andando grudados
   const CINZA_PARADO = "#8d969e"; // ônibus parado no mesmo lugar há 10 min ou mais
@@ -27,7 +28,11 @@
     modoAntesDaLinha: "perto",
     linha: null,          // { id, letreiro, destino } da linha aberta
     paradas: [],          // paradas reais perto do centro, com distância
+    paradaAvulsa: null,   // parada tocada no mapa ou na tela da linha, fora da lista de perto
+    paradasMapa: [],      // todas as paradas da área da tela (só com o mapa de perto)
+    trajeto: null,        // { desenho, paradas } da linha aberta
     situacaoParadas: "carregando", // carregando | ok | erro
+    fonteParadas: null,   // gtfs (todas) | sptrans (só as que ela informa)
     previsoes: new Map(), // código da parada -> { linhas, recebidoEm } ou { erro: true }
     parada: null,         // código da parada selecionada
   };
@@ -174,7 +179,22 @@
   const colecao = (features) => ({ type: "FeatureCollection", features });
   const ponto = (coord, properties) => ({ type: "Feature", properties, geometry: { type: "Point", coordinates: coord } });
 
-  const geoParadas = () => colecao(estado.paradas.map((p) => ponto([p.lon, p.lat], { codigo: p.codigo })));
+  // Paradas da lista de "Perto de você", com a escolhida no mapa na frente.
+  function paradasListadas() {
+    const a = estado.paradaAvulsa;
+    return a ? [a, ...estado.paradas.filter((p) => p.codigo !== a.codigo)] : estado.paradas;
+  }
+
+  function paradasNoMapa() {
+    if (estado.modo === "linha") return estado.trajeto ? estado.trajeto.paradas : [];
+    const todas = new Map(paradasListadas().map((p) => [p.codigo, p]));
+    if (mapa.getZoom() >= ZOOM_PARADAS) estado.paradasMapa.forEach((p) => { if (!todas.has(p.codigo)) todas.set(p.codigo, p); });
+    return [...todas.values()];
+  }
+  const geoParadas = () => colecao(paradasNoMapa().map((p) => ponto([p.lon, p.lat], { codigo: p.codigo })));
+  const geoTrajeto = () => colecao(estado.modo === "linha" && estado.trajeto
+    ? [{ type: "Feature", properties: {}, geometry: { type: "LineString", coordinates: estado.trajeto.desenho } }]
+    : []);
   const geoVoce = () => !estado.voce ? colecao([]) : colecao([
     { type: "Feature", properties: { tipo: "precisao" }, geometry: { type: "Polygon", coordinates: [circulo(estado.voce.coord, Math.min(estado.voce.precisao, 500))] } },
     ponto(estado.voce.coord, { tipo: "ponto" }),
@@ -209,6 +229,24 @@
     const vis = estado.modo === "ir" ? "none" : "visible";
     mapa.setLayoutProperty("paradas", "visibility", vis);
     mapa.setLayoutProperty("parada-selecionada", "visibility", vis);
+    atualizarFonte("paradas", geoParadas());
+  }
+
+  // Todas as paradas da área da tela, com o mapa de perto. Sem o GTFS no
+  // servidor não pede: cada área nova custaria dezenas de chamadas à SPTrans.
+  let pedidoParadasMapa = 0;
+  async function buscarParadasMapa() {
+    const meu = ++pedidoParadasMapa;
+    if (estado.fonteParadas === "gtfs" && mapa.getZoom() >= ZOOM_PARADAS && (estado.modo === "perto" || estado.modo === "cidade")) {
+      const b = mapa.getBounds();
+      const area = [b.getWest(), b.getSouth(), b.getEast(), b.getNorth()].map((n) => n.toFixed(5)).join(",");
+      try {
+        const dados = await pedirJSON(`/api/paradas?bbox=${area}`);
+        if (meu !== pedidoParadasMapa) return;
+        estado.paradasMapa = dados.paradas;
+      } catch (e) { /* ficam as que já estavam; o próximo movimento tenta de novo */ }
+    }
+    atualizarFonte("paradas", geoParadas());
   }
 
   // "style.load" chega assim que o estilo do mapa é lido, antes dos quadros
@@ -247,6 +285,18 @@
       id: "rota-destino", type: "circle", source: "rota",
       filter: ["==", ["geometry-type"], "Point"],
       paint: { "circle-radius": 8, "circle-color": "#ffffff", "circle-stroke-color": TINTA, "circle-stroke-width": 4 },
+    });
+    // Caminho oficial da linha aberta.
+    mapa.addSource("trajeto", { type: "geojson", data: geoTrajeto() });
+    mapa.addLayer({
+      id: "trajeto-borda", type: "line", source: "trajeto",
+      layout: { "line-cap": "round", "line-join": "round" },
+      paint: { "line-color": "#ffffff", "line-width": 8 },
+    });
+    mapa.addLayer({
+      id: "trajeto", type: "line", source: "trajeto",
+      layout: { "line-cap": "round", "line-join": "round" },
+      paint: { "line-color": "#56626b", "line-width": 4 },
     });
     mapa.addLayer({
       id: "paradas", type: "circle", source: "paradas",
@@ -309,8 +359,10 @@
     mapa.on("mouseenter", "paradas", () => { mapa.getCanvas().style.cursor = "pointer"; });
     mapa.on("mouseleave", "paradas", () => { mapa.getCanvas().style.cursor = ""; });
     mapa.on("click", "paradas", (e) => {
-      if (estado.modo !== "perto") trocarModo("perto", { semVoar: true });
-      selecionarParada(e.features[0].properties.codigo, { rolar: true });
+      // Ônibus em cima da parada: o toque é no ônibus.
+      if (mapa.queryRenderedFeatures(e.point, { layers: ["onibus"] }).length) return;
+      const codigo = e.features[0].properties.codigo;
+      abrirParada(paradasNoMapa().find((p) => p.codigo === codigo), false);
     });
 
     buscarFrota();
@@ -501,7 +553,7 @@
   let esperaMovimento = null;
   mapa.on("moveend", () => {
     clearTimeout(esperaMovimento);
-    esperaMovimento = setTimeout(buscarFrota, 400);
+    esperaMovimento = setTimeout(() => { buscarFrota(); buscarParadasMapa(); }, 400);
   });
 
   // ---------- Folha arrastável (celular) ----------
@@ -616,6 +668,7 @@
     estado.voce = situacao === "usuario" ? { coord, precisao } : null;
     estado.parada = null;
     estado.paradas = [];
+    estado.paradaAvulsa = null;
     estado.previsoes = new Map();
     atualizarFonte("voce", geoVoce());
     atualizarFonte("paradas", geoParadas());
@@ -678,7 +731,8 @@
         .sort((a, b) => a.distancia - b.distancia)
         .slice(0, MAX_PARADAS);
       estado.situacaoParadas = "ok";
-      atualizarFonte("paradas", geoParadas());
+      estado.fonteParadas = dados.fonte;
+      buscarParadasMapa();
       // A SPTrans demorou com algumas linhas: o resto chega no cache do servidor.
       if (!dados.completo && tentativa < 3) setTimeout(() => buscarParadas(tentativa + 1), 4000);
       await buscarPrevisoes();
@@ -691,7 +745,7 @@
 
   async function buscarPrevisoes() {
     const paradas = estado.paradas;
-    await Promise.all(paradas.map(async (p) => {
+    await Promise.all(paradasListadas().map(async (p) => {
       try {
         const dados = await pedirJSON(`/api/previsao?parada=${p.codigo}`);
         estado.previsoes.set(p.codigo, { linhas: dados.linhas, recebidoEm: agoraServidor() });
@@ -758,7 +812,7 @@
       : "";
 
     if (estado.situacaoParadas === "carregando") {
-      listaParadas.append(el("li", { class: "vazio" }, "Procurando as paradas daqui na SPTrans…"));
+      listaParadas.append(el("li", { class: "vazio" }, "Procurando as paradas daqui…"));
       return;
     }
     if (estado.situacaoParadas === "erro") {
@@ -766,13 +820,14 @@
         frota.online === false ? "Sem conexão com os dados da SPTrans agora." : "Não deu para buscar as paradas agora. Tentando de novo em instantes."));
       return;
     }
-    if (!estado.paradas.length) {
-      listaParadas.append(el("li", { class: "vazio" },
-        `A SPTrans não informa todas as paradas da cidade, e nenhuma das que ela informa fica a menos de ${RAIO_PARADAS} m daqui.`));
+    if (!paradasListadas().length) {
+      listaParadas.append(el("li", { class: "vazio" }, estado.fonteParadas === "gtfs"
+        ? `Nenhuma parada de ônibus a menos de ${RAIO_PARADAS} m daqui.`
+        : `A SPTrans não informa todas as paradas da cidade, e nenhuma das que ela informa fica a menos de ${RAIO_PARADAS} m daqui.`));
       return;
     }
 
-    estado.paradas.forEach((p) => {
+    paradasListadas().forEach((p) => {
       const aPe = Math.max(1, Math.round(p.distancia / 80));
       const ativa = estado.parada === p.codigo;
       listaParadas.append(el("li", { class: "parada" + (ativa ? " parada--ativa" : ""), id: `parada-${p.codigo}` },
@@ -780,21 +835,35 @@
           type: "button",
           class: "parada__cabeca",
           "aria-pressed": String(ativa),
-          "aria-label": `${nomeDaParada(p)}, a ${p.distancia} metros. Mostrar no mapa.`,
+          "aria-label": `${nomeDaParada(p)}, a ${km(p.distancia)}. Mostrar no mapa.`,
           onclick: () => selecionarParada(p.codigo, { voar: true }),
         },
           el("span", { class: "parada__nome" }, nomeDaParada(p)),
-          el("span", { class: "parada__distancia" }, `${p.distancia} m, ${aPe} min a pé`)),
+          el("span", { class: "parada__distancia" }, p.distancia <= 2000 ? `${p.distancia} m, ${aPe} min a pé` : `a ${km(p.distancia)}`)),
         p.nome && p.endereco ? el("p", { class: "parada__endereco" }, nomeProprio(p.endereco)) : null,
         chegadasDaParada(p)));
     });
+  }
+
+  // Abre qualquer parada em "Perto de você", mesmo longe: ela entra no topo
+  // da lista e a previsão dela é buscada.
+  function abrirParada(p, voarAte) {
+    if (!p) return;
+    const conhecida = paradasListadas().some((x) => x.codigo === p.codigo);
+    if (!conhecida) {
+      estado.paradaAvulsa = { ...p, distancia: Math.round(metros([p.lon, p.lat], estado.centro)) };
+    }
+    if (estado.modo !== "perto") trocarModo("perto", { semVoar: true });
+    atualizarFonte("paradas", geoParadas());
+    selecionarParada(p.codigo, { rolar: true, voar: voarAte });
+    if (!conhecida) buscarPrevisoes();
   }
 
   function selecionarParada(codigo, opcoes) {
     estado.parada = estado.parada === codigo && !opcoes.rolar ? null : codigo;
     marcarParadaNoMapa(estado.parada);
     mostrarParadas();
-    const p = estado.paradas.find((x) => x.codigo === codigo);
+    const p = paradasListadas().find((x) => x.codigo === codigo);
     if (estado.parada && opcoes.voar && p) voar({ center: [p.lon, p.lat], zoom: 17 });
     if (estado.parada && opcoes.rolar) {
       if (celular() && alturaFolha === "baixa") mudarAltura("meia");
@@ -870,7 +939,7 @@
     if (celular() && alturaFolha === "baixa") mudarAltura("meia");
     mostrarLinha();
     enquadrarAoChegar = true;
-    buscarFrota().then(() => {
+    Promise.all([buscarFrota(), buscarTrajeto()]).then(() => {
       if (!enquadrarAoChegar || estado.modo !== "linha") return;
       enquadrarAoChegar = false;
       enquadrarFrota();
@@ -878,8 +947,51 @@
     document.getElementById("voltar").focus({ preventScroll: true });
   }
 
+  const linhaParadas = document.getElementById("linha-paradas");
+
+  async function buscarTrajeto() {
+    const l = estado.linha;
+    limparTrajeto();
+    try {
+      const dados = await pedirJSON(`/api/trajeto?linha=${encodeURIComponent(l.letreiro)}&destino=${encodeURIComponent(l.destino)}`);
+      if (estado.linha !== l) return;
+      estado.trajeto = dados;
+    } catch (e) {
+      return; // sem trajeto oficial: a tela fica só com os ônibus
+    }
+    atualizarFonte("trajeto", geoTrajeto());
+    atualizarFonte("paradas", geoParadas());
+    mostrarParadasDaLinha();
+  }
+
+  function limparTrajeto() {
+    estado.trajeto = null;
+    linhaParadas.replaceChildren();
+    atualizarFonte("trajeto", geoTrajeto());
+    atualizarFonte("paradas", geoParadas());
+  }
+
+  // Fica fora de mostrarLinha, que redesenha a cada coleta: senão a lista
+  // aberta fecharia sozinha a cada 10 s.
+  function mostrarParadasDaLinha() {
+    const ps = estado.trajeto.paradas;
+    if (!ps.length) return;
+    const botao = (p) => el("button", { type: "button", onclick: () => abrirParada(p, true) }, nomeDaParada(p));
+    const filhos = [];
+    if (estado.voce) {
+      const distancia = (p) => metros([p.lon, p.lat], estado.voce.coord);
+      const perto = ps.reduce((a, b) => distancia(b) < distancia(a) ? b : a);
+      filhos.push(el("p", {}, "Parada mais perto de você: ", botao(perto), `, a ${km(distancia(perto))}.`));
+    }
+    filhos.push(el("details", {},
+      el("summary", {}, `${plural(ps.length, "parada", "paradas")} no caminho`),
+      el("ol", {}, ps.map((p) => el("li", {}, botao(p))))));
+    linhaParadas.replaceChildren(...filhos);
+  }
+
   function enquadrarFrota() {
     const pts = [...frota.veiculos.values()].map((v) => v.para);
+    if (estado.trajeto) pts.push(...estado.trajeto.desenho);
     if (estado.voce) pts.push(estado.voce.coord);
     if (!pts.length) return;
     const limites = pts.reduce((b, p) => b.extend(p), new maplibregl.LngLatBounds(pts[0], pts[0]));
@@ -892,7 +1004,7 @@
     const daLinha = [...frota.veiculos.values()].filter((v) => v.idLinha === l.id && !v.paradoDesde);
     const paradosDaLinha = [...frota.veiculos.values()].filter((v) => v.idLinha === l.id && v.paradoDesde).length;
     const grupos = grudados.lista.filter((c) => c.id_linha === l.id);
-    const nasParadas = estado.paradas
+    const nasParadas = paradasListadas()
       .map((p) => {
         const prev = estado.previsoes.get(p.codigo);
         const linha = prev && prev.linhas && prev.linhas.find((x) => x.id === l.id);
@@ -921,7 +1033,7 @@
         chipLinha(l, false),
         el("div", {},
           el("h1", { id: "titulo-linha" }, `Para ${nomeProprio(l.destino)}`),
-          el("p", {}, "No mapa, só os ônibus desta linha neste sentido."))),
+          el("p", {}, "No mapa, só o caminho e os ônibus desta linha neste sentido."))),
       el("p", { class: "linha-detalhe__agora" }, agora),
       nasParadas.length ? el("h2", {}, estado.voce ? "Nas paradas perto de você" : "Nas paradas perto da Sé") : null,
       nasParadas.length ? el("ul", { class: "perto-linha" }, nasParadas.map(({ p, r, chegada }) =>
@@ -1346,6 +1458,7 @@
     botaoIr.setAttribute("aria-pressed", String(nome === "ir"));
     botaoCidade.setAttribute("aria-pressed", String(nome === "cidade"));
     if (nome !== "ir") limparRotaNoMapa(); // a rota só aparece no mapa na aba dela
+    if (nome !== "linha") limparTrajeto();
     paradasNoModo();
   }
 

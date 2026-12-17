@@ -180,6 +180,7 @@ func ligarViagem(s *api.Servidor, log *slog.Logger) {
 			log.Error("lendo GTFS", "arquivo", arquivo, "erro", err)
 			return
 		}
+		s.DefinirMalha(feed)
 		s.DefinirPlanejador(rota.Novo(feed))
 		s.DefinirCorretor(lugares.NovoCorretor(feed.Nomes()))
 		log.Info("GTFS carregado", "paradas", len(feed.Paradas), "linhas", len(feed.Linhas),

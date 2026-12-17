@@ -16,7 +16,10 @@ import (
 )
 
 const (
-	// ladoMaximoBBox limita /api/paradas a uns 5 km de lado: cada linha da
+	// ladoMaximoGTFS limita /api/paradas a uns 10 km de lado quando as paradas
+	// vêm do GTFS.
+	ladoMaximoGTFS = 0.1
+	// ladoMaximoBBox é o limite sem GTFS, uns 5 km de lado: cada linha da
 	// área vira uma chamada à SPTrans (na primeira vez; depois fica guardada).
 	ladoMaximoBBox = 0.05
 	// folgaLinhas: além dos ônibus dentro da área, também conta as linhas dos
@@ -33,7 +36,7 @@ const (
 )
 
 type linhaDaParada struct {
-	ID       int    `json:"id"`
+	ID       int    `json:"id,omitempty"` // código da SPTrans; não existe no GTFS
 	Letreiro string `json:"letreiro"`
 	Destino  string `json:"destino"`
 }
@@ -49,23 +52,32 @@ type paradaResposta struct {
 
 // GET /api/paradas?bbox=oeste,sul,leste,norte
 //
-// A SPTrans não tem busca de paradas por lugar. Então: pega as linhas que têm
+// Com o GTFS carregado, são todas as paradas de ônibus da área. Sem ele, o
+// que dá para saber pela SPTrans, que não tem busca por lugar: pega as linhas que têm
 // ônibus na área agora, pede as paradas de cada uma e devolve as que caem
-// dentro da área. Só aparecem paradas que a SPTrans informa; ela não informa
-// todas (a lista completa está no GTFS).
+// dentro da área (ela não informa todas).
 func (s *Servidor) rotaParadas(w http.ResponseWriter, r *http.Request) {
-	e := s.atual.Load()
-	if e == nil {
-		http.Error(w, "ainda não há coleta: tente de novo em alguns segundos", http.StatusServiceUnavailable)
-		return
-	}
 	caixa, err := lerBBox(r.URL.Query().Get("bbox"))
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
-	if caixa.leste-caixa.oeste > ladoMaximoBBox || caixa.norte-caixa.sul > ladoMaximoBBox {
+	m := s.malha.Load()
+	lado := ladoMaximoBBox
+	if m != nil {
+		lado = ladoMaximoGTFS
+	}
+	if caixa.leste-caixa.oeste > lado || caixa.norte-caixa.sul > lado {
 		http.Error(w, "área grande demais: chegue mais perto no mapa", http.StatusBadRequest)
+		return
+	}
+	if m != nil {
+		responderJSON(w, r, http.StatusOK, map[string]any{"completo": true, "fonte": "gtfs", "paradas": m.naArea(caixa)})
+		return
+	}
+	e := s.atual.Load()
+	if e == nil {
+		http.Error(w, "ainda não há coleta: tente de novo em alguns segundos", http.StatusServiceUnavailable)
 		return
 	}
 
@@ -132,7 +144,7 @@ func (s *Servidor) rotaParadas(w http.ResponseWriter, r *http.Request) {
 	sort.Slice(lista, func(i, j int) bool { return lista[i].Codigo < lista[j].Codigo })
 
 	w.Header().Set("Cache-Control", "no-store")
-	corpo, _ := json.Marshal(map[string]any{"completo": completo, "paradas": lista})
+	corpo, _ := json.Marshal(map[string]any{"completo": completo, "fonte": "sptrans", "paradas": lista})
 	escreverJSON(w, r, corpo)
 }
 

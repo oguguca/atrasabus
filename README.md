@@ -28,7 +28,7 @@ Site (`web/`). Só mostra dado real da SPTrans; o que não existe não aparece:
 - [x] "A cidade": frota rodando agora e ônibus andando grudados (comboios)
 - [x] "Para onde vamos": busca o lugar, calcula a rota de ônibus, metrô e trem
   com a tabela oficial (GTFS) e uma IA (Gemini) explica a rota em texto
-- [ ] Todas as paradas e trajetos das linhas (dependem do GTFS)
+- [x] Todas as paradas de ônibus da cidade e o trajeto de cada linha (GTFS)
 - [ ] Rankings de espera e nossa própria previsão (dependem do histórico no banco)
 
 A localização só vai para o nosso servidor como área do mapa (para buscar os
@@ -53,7 +53,8 @@ go run ./cmd/servidor
 | `GET /api/posicoes?bbox=oeste,sul,leste,norte` | só os ônibus dentro do retângulo |
 | `GET /api/posicoes?linha=id` | só os ônibus de uma linha num sentido |
 | `GET /api/posicoes?trecho=letreiro\|destino` | só os ônibus das linhas de uma rota, no sentido dela (repita `trecho`; vazio = nenhum) |
-| `GET /api/paradas?bbox=oeste,sul,leste,norte` | paradas que a SPTrans informa na área (até ~5 km de lado) |
+| `GET /api/paradas?bbox=oeste,sul,leste,norte` | todas as paradas de ônibus da área, pelo GTFS (até ~10 km de lado); sem GTFS, só as que a SPTrans informa (~5 km) |
+| `GET /api/trajeto?linha=letreiro&destino=nome` | caminho oficial da linha nesse sentido e as paradas dele, em ordem |
 | `GET /api/previsao?parada=codigo` | previsão de chegada da SPTrans, com os minutos calculados |
 | `GET /api/comboios` | grupos de ônibus da mesma linha andando grudados agora |
 | `GET /api/saude` | hora e idade da última coleta (503 se velha) |
@@ -207,10 +208,15 @@ web/                    site estático (HTML, CSS, JS)
   em 2 a 5 minutos). A SPTrans encaixa as posições em pontos fixos do
   trajeto, então dois ônibus no mesmo ponto uma vez pode ser coincidência; e
   ônibus manobrando no terminal não são comboio.
-- **Paradas pela própria SPTrans.** A API não busca paradas por lugar: o
-  servidor pega as linhas com ônibus na área e pede as paradas de cada uma.
-  A SPTrans só devolve parte das paradas de cada linha (a 875A, por exemplo,
-  vem com 6), então algumas paradas reais não aparecem até entrar o GTFS.
+- **Paradas e trajetos pelo GTFS.** A SPTrans só devolve parte das paradas de
+  cada linha (a 875A vinha com 6; no GTFS, um sentido dela tem 78). Com o
+  GTFS carregado, o site mostra todas as paradas de ônibus, e a previsão
+  continua vindo da SPTrans. Sem GTFS, o servidor volta ao jeito antigo: pega
+  as linhas com ônibus na área e pede as paradas de cada uma.
+- **Trajeto sem chutar o sentido.** O trajeto é achado pelo destino que a
+  SPTrans informa. Em 2.100 linhas ao vivo, o nome bateu com o do GTFS em 90%;
+  as outras só tinham um sentido no GTFS, então é ele. Se houver dois e o nome
+  não bater, o trajeto não aparece.
 - **A rota é calculada por nós, a IA só explica.** IA sozinha inventa linhas.
   O servidor calcula a rota com a tabela oficial (algoritmo RAPTOR: até 4
   conduções, até 1 km a pé na ponta, até 400 m de baldeação a pé) e manda

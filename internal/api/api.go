@@ -80,7 +80,8 @@ type Servidor struct {
 	paradas     *cache[int, []olhovivo.Parada]
 	previsoes   *cache[int, []byte]
 	viagem      viagem
-	novaColeta  avisador // acorda /api/eventos a cada Atualizar
+	malha       atomic.Pointer[malha] // paradas e trajetos oficiais (depois do GTFS)
+	novaColeta  avisador              // acorda /api/eventos a cada Atualizar
 	log         *slog.Logger
 }
 
@@ -205,6 +206,7 @@ func (s *Servidor) Rotas() http.Handler {
 	mux.HandleFunc("GET /api/comboios", s.rotaComboios)
 	mux.HandleFunc("GET /api/paradas", s.rotaParadas)
 	mux.HandleFunc("GET /api/previsao", s.rotaPrevisao)
+	mux.HandleFunc("GET /api/trajeto", s.rotaTrajeto)
 	mux.HandleFunc("GET /api/saude", s.saude)
 	mux.HandleFunc("GET /api/eventos", s.eventos)
 	s.rotasViagem(mux)
